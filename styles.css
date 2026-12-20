@@ -339,3 +339,38 @@ tr:hover td { background: rgba(255, 255, 255, 0.02); }
 .badge-warn { background: rgba(251, 191, 36, 0.15); color: #fbbf24; }
 .badge-err { background: rgba(244, 63, 94, 0.15); color: #fb7185; }
 .badge-muted { background: #1c1c20; color: #a1a1aa; }
+
+/* STARTAUTH Apps Grid (ARSHI Style) */
+.apps-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 16px; }
+@media (max-width: 600px) { .apps-grid { grid-template-columns: 1fr; } }
+.app-card {
+  background: var(--card);
+  border: 1.5px solid var(--edge);
+  border-radius: 12px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  transition: border-color 0.22s ease, transform 0.22s var(--ease);
+}
+.app-card:hover { border-color: var(--edge-hover); transform: translateY(-2px); }
+.app-card-head { display: flex; align-items: center; gap: 12px; }
+.app-monogram {
+  width: 42px; height: 42px; border-radius: 9px;
+  background: #e5e5e5; color: #141414; font-weight: 900; font-size: 18px;
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+}
+.app-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+.pill-tag { font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: #18181c; border: 1px solid var(--edge); color: #d4d4d8; }
+.app-mini-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.mini-box {
+  background: #0c0c0e;
+  border: 1px solid #222226;
+  border-radius: 8px;
+  padding: 9px 11px;
+  min-width: 0;
+}
+.mini-box-label { font-size: 10px; font-weight: 600; color: #71717a; margin-bottom: 4px; text-transform: uppercase; }
+.mini-box-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mini-box-val { font-family: "JetBrains Mono", monospace; font-size: 11px; color: #f4f4f5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

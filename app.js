@@ -27,6 +27,7 @@
     selectedAppId: '',
     searchQuery: '',
     logFilter: '',
+    revealedSecrets: {},
   };
 
   function showToast(message, type = 'info') {
@@ -77,7 +78,15 @@
       headers['Content-Type'] = 'application/json';
     }
     const res = await fetch(url, { ...options, headers });
-    const data = await res.json().catch(() => ({ ok: false, message: 'Invalid JSON' }));
+    const text = await res.text();
+    let data = { ok: false, message: `HTTP ${res.status}` };
+    try {
+      data = JSON.parse(text);
+    } catch {
+      if (res.status >= 500) {
+        data = { ok: false, message: 'เซิร์ฟเวอร์กำลังตื่น (Cold Start) กรุณากด Sign in อีกครั้งครับ' };
+      }
+    }
     if (res.status === 401 && !url.includes('/api/auth/login')) {
       logout(false);
       throw new Error(data.message || 'เซสชันหมดอายุ');
@@ -213,7 +222,8 @@
   function renderAppsTab(apiBase) {
     return `
       <div class="page-header">
-        <div><h1 class="page-title">จัดการแอปพลิเคชัน</h1><p class="page-sub">สร้าง App ID, Owner ID และ Secret สำหรับโปรแกรมของคุณ</p></div>
+        <div><h1 class="page-title">จัดการแอปพลิเคชัน</h1><p class="page-sub">สร้าง App ID, Owner ID และ Secret สำหรับเชื่อมต่อโปรแกรม</p></div>
+        <button class="btn" id="btn-refresh-apps">รีเฟรช</button>
       </div>
       <div class="panel-card">
         <h3>สร้างแอปพลิเคชันใหม่</h3>
@@ -223,22 +233,90 @@
           <div class="field" style="display:flex;align-items:flex-end"><button class="btn btn-primary" id="btn-create-app" style="width:100%">+ สร้างแอป</button></div>
         </div>
       </div>
-      <div class="panel-card table-wrap">
-        <table>
-          <thead><tr><th>ชื่อแอป</th><th>Owner ID</th><th>App Secret</th><th>เวอร์ชัน</th><th>จัดการ</th></tr></thead>
-          <tbody>
-            ${state.apps.map(a => `
-              <tr>
-                <td><strong>${escapeHtml(a.name)}</strong></td>
-                <td class="mono">${escapeHtml(a.owner_id)} <button class="btn btn-sm" onclick="window.__copy('${escapeHtml(a.owner_id)}')">คัดลอก</button></td>
-                <td class="mono">${escapeHtml(a.app_secret.slice(0, 14))}... <button class="btn btn-sm" onclick="window.__copy('${escapeHtml(a.app_secret)}')">คัดลอก</button></td>
-                <td>${escapeHtml(a.version)}</td>
-                <td><button class="btn btn-danger btn-sm" data-del-app="${a.id}">ลบ</button></td>
-              </tr>
-            `).join('') || '<tr><td colspan="5">ยังไม่มีแอป</td></tr>'}
-          </tbody>
-        </table>
-      </div>
+      <section class="apps-grid">
+        ${state.apps.map((a) => {
+          const revealed = !!state.revealedSecrets[a.id];
+          const secretDisplay = revealed ? a.app_secret : '••••••••••••••••••••••••';
+          const modeUpper = (a.security_mode || 'compat').toUpperCase();
+          return `
+            <article class="app-card">
+              <div class="app-card-head">
+                <div class="app-monogram">${escapeHtml((a.name || 'A')[0].toUpperCase())}</div>
+                <div>
+                  <div style="font-weight:800;font-size:15px;color:#fff;">${escapeHtml(a.name)}</div>
+                  <div class="app-pills" style="margin-top:4px;">
+                    <span class="pill-tag">${a.status === 'active' ? 'ใช้งานอยู่' : 'หยุดชั่วคราว'}</span>
+                    <span class="pill-tag">${modeUpper}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="app-mini-grid">
+                <div class="mini-box">
+                  <div class="mini-box-label">ชื่อแอปพลิเคชัน</div>
+                  <div class="mini-box-row">
+                    <span class="mini-box-val">${escapeHtml(a.name)}</span>
+                    <button class="btn btn-sm" onclick="window.__copy('${escapeHtml(a.name)}')">คัดลอก</button>
+                  </div>
+                </div>
+                <div class="mini-box">
+                  <div class="mini-box-label">โหมดความปลอดภัย</div>
+                  <div class="mini-box-row">
+                    <span class="mini-box-val">${escapeHtml(a.security_mode)}</span>
+                    <button class="btn btn-sm" onclick="window.__copy('${escapeHtml(a.security_mode)}')">คัดลอก</button>
+                  </div>
+                </div>
+                <div class="mini-box">
+                  <div class="mini-box-label">เวอร์ชัน</div>
+                  <div class="mini-box-row">
+                    <span class="mini-box-val">v${escapeHtml(a.version)}</span>
+                    <button class="btn btn-sm" onclick="window.__copy('${escapeHtml(a.version)}')">คัดลอก</button>
+                  </div>
+                </div>
+                <div class="mini-box">
+                  <div class="mini-box-label">Owner ID</div>
+                  <div class="mini-box-row">
+                    <span class="mini-box-val">${escapeHtml(a.owner_id)}</span>
+                    <button class="btn btn-sm" onclick="window.__copy('${escapeHtml(a.owner_id)}')">คัดลอก</button>
+                  </div>
+                </div>
+                <div class="mini-box">
+                  <div class="mini-box-label">Application ID</div>
+                  <div class="mini-box-row">
+                    <span class="mini-box-val">${escapeHtml(a.app_id)}</span>
+                    <button class="btn btn-sm" onclick="window.__copy('${escapeHtml(a.app_id)}')">คัดลอก</button>
+                  </div>
+                </div>
+                <div class="mini-box">
+                  <div class="mini-box-label">ที่อยู่ API</div>
+                  <div class="mini-box-row">
+                    <span class="mini-box-val">${escapeHtml(apiBase)}</span>
+                    <button class="btn btn-sm" onclick="window.__copy('${escapeHtml(apiBase)}')">คัดลอก</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="mini-box">
+                <div class="mini-box-label">Application Secret</div>
+                <div class="mini-box-row">
+                  <span class="mini-box-val">${escapeHtml(secretDisplay)}</span>
+                  <div style="display:flex;gap:6px;">
+                    <button class="btn btn-sm" onclick="window.__copy('${escapeHtml(a.app_secret)}')">คัดลอก</button>
+                    <button class="btn btn-sm" data-toggle-secret="${a.id}">${revealed ? 'ซ่อน' : 'แสดง'}</button>
+                  </div>
+                </div>
+              </div>
+
+              <button class="btn btn-primary" style="width:100%;" data-copy-all-app="${a.id}">⧉ คัดลอกข้อมูลทั้งหมด</button>
+
+              <div style="display:flex;gap:8px;">
+                <button class="btn" style="flex:1;" data-toggle-strict="${a.id}">สลับ Strict</button>
+                <button class="btn btn-danger" style="flex:1;" data-del-app="${a.id}">ลบแอป</button>
+              </div>
+            </article>
+          `;
+        }).join('') || '<div class="panel-card">ยังไม่มีแอปพลิเคชัน</div>'}
+      </section>
     `;
   }
 
@@ -346,16 +424,17 @@
 
   function renderGeneratorTab() {
     return `
-      <div class="page-header"><div><h1 class="page-title">สร้างคีย์ไลเซนส์ใหม่</h1><p class="page-sub">สร้างคีย์เดี่ยวหรือสร้างจำนวนมากพร้อมกัน</p></div></div>
-      <div class="panel-card" style="max-width:680px">
+      <div class="page-header"><div><h1 class="page-title">สร้างคีย์ไลเซนส์ใหม่</h1><p class="page-sub">สร้างคีย์แบบกำหนดชื่อเอง (ใส่อะไรก็ได้) หรือสุ่มจำนวนมากพร้อมกัน</p></div></div>
+      <div class="panel-card" style="max-width:720px">
         <div class="form-grid">
           <div class="field"><label>แอปพลิเคชัน</label><select id="gen-app">${state.apps.map(a => `<option value="${escapeHtml(a.app_id)}">${escapeHtml(a.name)}</option>`).join('')}</select></div>
-          <div class="field"><label>คำนำหน้าคีย์ (Prefix)</label><input id="gen-prefix" value="2002-"></div>
+          <div class="field"><label>ใส่คีย์เอง (Custom Key - ไม่ใส่ = สุ่ม)</label><input id="gen-custom" placeholder="เช่น BASTIEN-VIP-999"></div>
+          <div class="field"><label>คำนำหน้าคีย์ (กรณีสุ่ม)</label><input id="gen-prefix" value="2002-"></div>
           <div class="field"><label>จำนวนวัน (0 = ถาวร)</label><input id="gen-days" type="number" min="0" value="30"></div>
-          <div class="field"><label>จำนวนคีย์ที่สร้าง</label><input id="gen-count" type="number" min="1" max="100" value="1"></div>
+          <div class="field"><label>จำนวนคีย์ (กรณีสุ่ม)</label><input id="gen-count" type="number" min="1" max="100" value="1"></div>
+          <div class="field"><label>หมายเหตุ (ชื่อลูกค้า)</label><input id="gen-note" placeholder="เช่น ลูกค้า VIP"></div>
         </div>
-        <div class="field" style="margin-top:12px"><label>หมายเหตุ (ชื่อลูกค้า)</label><input id="gen-note" placeholder="เช่น ลูกค้า VIP"></div>
-        <button class="btn btn-primary" id="btn-gen-keys" style="margin-top:14px;width:100%">สร้างคีย์ไลเซนส์</button>
+        <button class="btn btn-primary" id="btn-gen-keys" style="margin-top:16px;width:100%">สร้างคีย์ไลเซนส์</button>
       </div>
     `;
   }
@@ -406,10 +485,26 @@
     document.getElementById('btn-logout')?.addEventListener('click', () => logout(true));
     document.getElementById('btn-refresh')?.addEventListener('click', async () => { await loadAllData(); renderVault(); showToast('อัปเดตข้อมูลล่าสุดแล้ว', 'success'); });
 
+    document.getElementById('btn-refresh-apps')?.addEventListener('click', async () => { await loadAllData(); renderVault(); showToast('รีเฟรชรายการแอปแล้ว', 'success'); });
     document.getElementById('btn-create-app')?.addEventListener('click', async () => {
       await apiFetch('/api/admin/apps', { method: 'POST', body: JSON.stringify({ action: 'create', name: document.getElementById('new-app-name').value, version: document.getElementById('new-app-ver').value }) });
       await loadAllData(); renderVault(); showToast('สร้างแอปสำเร็จ', 'success');
     });
+    vaultMount.querySelectorAll('[data-toggle-secret]').forEach(b => b.addEventListener('click', () => {
+      const id = b.dataset.toggleSecret;
+      state.revealedSecrets[id] = !state.revealedSecrets[id];
+      renderVault();
+    }));
+    vaultMount.querySelectorAll('[data-copy-all-app]').forEach(b => b.addEventListener('click', () => {
+      const a = state.apps.find(x => String(x.id) === String(b.dataset.copyAllApp));
+      if (!a) return;
+      const txt = `name = "${a.name}"\nownerid = "${a.owner_id}"\nsecret = "${a.app_secret}"\nversion = "${a.version}"\nurl = "${window.location.origin}/api/1.2"`;
+      copyText(txt, 'คัดลอกข้อมูลแอปทั้งหมดแล้ว');
+    }));
+    vaultMount.querySelectorAll('[data-toggle-strict]').forEach(b => b.addEventListener('click', async () => {
+      await apiFetch('/api/admin/apps', { method: 'POST', body: JSON.stringify({ action: 'toggle_strict', id: b.dataset.toggleStrict }) });
+      await loadAllData(); renderVault(); showToast('สลับโหมดความปลอดภัยแล้ว', 'success');
+    }));
     vaultMount.querySelectorAll('[data-del-app]').forEach(b => b.addEventListener('click', async () => {
       await apiFetch('/api/admin/apps', { method: 'POST', body: JSON.stringify({ action: 'delete', id: b.dataset.delApp }) });
       await loadAllData(); renderVault();
@@ -453,8 +548,22 @@
     }));
 
     document.getElementById('btn-gen-keys')?.addEventListener('click', async () => {
-      const res = await apiFetch('/api/admin/licenses/generate', { method: 'POST', body: JSON.stringify({ app_id: document.getElementById('gen-app').value, prefix: document.getElementById('gen-prefix').value, days: Number(document.getElementById('gen-days').value), count: Number(document.getElementById('gen-count').value), note: document.getElementById('gen-note').value }) });
-      await loadAllData(); state.activeTab = 'licenses'; renderVault(); showToast(`สร้าง ${res.keys.length} คีย์สำเร็จ!`, 'success');
+      try {
+        const res = await apiFetch('/api/admin/licenses/generate', {
+          method: 'POST',
+          body: JSON.stringify({
+            app_id: document.getElementById('gen-app').value,
+            custom_key: document.getElementById('gen-custom').value.trim(),
+            prefix: document.getElementById('gen-prefix').value,
+            days: Number(document.getElementById('gen-days').value),
+            count: Number(document.getElementById('gen-count').value),
+            note: document.getElementById('gen-note').value,
+          }),
+        });
+        await loadAllData(); state.activeTab = 'licenses'; renderVault(); showToast(`สร้าง ${res.keys.length} คีย์สำเร็จ!`, 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
     });
 
     document.getElementById('log-filter')?.addEventListener('input', (e) => { state.logFilter = e.target.value; renderVault(); document.getElementById('log-filter').focus(); });
@@ -502,4 +611,12 @@
   });
 
   if (state.token) enterVault();
+
+  // Basic client-side anti-dump deterrents (contextmenu / Ctrl+U / Ctrl+S / F12)
+  document.addEventListener('contextmenu', (e) => e.preventDefault());
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'F12' || (e.ctrlKey && e.shiftKey && ['I', 'J', 'C'].includes(e.key.toUpperCase())) || (e.ctrlKey && ['U', 'S'].includes(e.key.toUpperCase()))) {
+      e.preventDefault();
+    }
+  });
 })();

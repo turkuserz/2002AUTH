@@ -257,6 +257,12 @@ class StartAuthHandler(BaseHTTPRequestHandler):
     def _check_shield(self, is_api: bool = True) -> bool:
         ip = self._client_ip()
         raw_path = urlparse(self.path).path.lower()
+        ua = (self.headers.get("User-Agent") or "").lower()
+        scraper_sigs = ("httrack", "wget", "webcopier", "teleport", "sitesucker", "scrapy", "python-urllib", "curl/", "libwww-perl")
+        if any(sig in ua for sig in scraper_sigs) and raw_path != "/api/1.2":
+            log_security_event(ip, "BLOCKED_SCRAPER_DUMP", f"ua={ua[:80]} path={raw_path}")
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "message": "Access denied"})
+            return False
         blocked_prefixes = ("/.git", "/.env", "/.vscode", "/uploads", "/__pycache__")
         blocked_exact = {"/server.py", "/.gitignore", "/dockerfile", "/render.yaml", "/procfile", "/readme.md", "/startauth.db"}
         if any(raw_path.startswith(p) for p in blocked_prefixes) or raw_path in blocked_exact or raw_path.endswith(".db") or raw_path.endswith(".py"):
@@ -817,6 +823,7 @@ class StartAuthHandler(BaseHTTPRequestHandler):
 
         if path == "/api/admin/licenses/generate":
             app_id = str(body.get("app_id", "")).strip()
+            custom_key = str(body.get("custom_key", "")).strip()
             prefix = str(body.get("prefix", "KEY-")).strip() or "KEY-"
             days = max(int(body.get("days", 30)), 0)
             count = min(max(int(body.get("count", 1)), 1), 100)
@@ -827,14 +834,24 @@ class StartAuthHandler(BaseHTTPRequestHandler):
             created = []
             expires_at = (utc_now() + timedelta(days=days)).isoformat() if days > 0 else None
             with get_db() as conn:
-                for _ in range(count):
-                    k = generate_key(prefix)
+                if custom_key:
+                    exists = conn.execute("SELECT id FROM licenses WHERE license_key = ?", (custom_key,)).fetchone()
+                    if exists:
+                        return self._send_json(HTTPStatus.CONFLICT, {"ok": False, "message": "มีคีย์นี้อยู่ในระบบแล้ว"})
                     conn.execute(
                         "INSERT INTO licenses (app_id, license_key, note, duration_days, status, expires_at, created_at) VALUES (?, ?, ?, ?, 'active', ?, ?)",
-                        (app_id, k, note, days, expires_at, iso_now()),
+                        (app_id, custom_key, note, days, expires_at, iso_now()),
                     )
-                    created.append(k)
-            log_security_event(ip, "KEY_CREATE", f"count={len(created)} prefix={prefix}")
+                    created.append(custom_key)
+                else:
+                    for _ in range(count):
+                        k = generate_key(prefix)
+                        conn.execute(
+                            "INSERT INTO licenses (app_id, license_key, note, duration_days, status, expires_at, created_at) VALUES (?, ?, ?, ?, 'active', ?, ?)",
+                            (app_id, k, note, days, expires_at, iso_now()),
+                        )
+                        created.append(k)
+            log_security_event(ip, "KEY_CREATE", f"count={len(created)} prefix={custom_key or prefix}")
             return self._send_json(HTTPStatus.CREATED, {"ok": True, "keys": created})
 
         if path == "/api/admin/licenses/action":
