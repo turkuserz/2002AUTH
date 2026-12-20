@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none">
+  <defs>
+    <linearGradient id="starBright" x1="20" y1="15" x2="100" y2="105" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="45%" stop-color="#d4d4d8"/>
+      <stop offset="100%" stop-color="#52525b"/>
+    </linearGradient>
+    <linearGradient id="starMid" x1="15" y1="60" x2="105" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#a1a1aa"/>
+      <stop offset="50%" stop-color="#71717a"/>
+      <stop offset="100%" stop-color="#27272a"/>
+    </linearGradient>
+    <linearGradient id="starDark" x1="60" y1="15" x2="60" y2="110" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#52525b"/>
+      <stop offset="100%" stop-color="#18181b"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Faceted 5-point metallic star (10 triangles from center (60,62)) -->
+  <!-- Outer points: Top(60,12), TopRight(106,46), BottomRight(88,100), BottomLeft(32,100), TopLeft(14,46) -->
+  <!-- Inner points: (74,45), (78,68), (60,80), (42,68), (46,45) -->
+
+  <!-- Top arm -->
+  <polygon points="60,12 60,62 46,45" fill="url(#starBright)"/>
+  <polygon points="60,12 74,45 60,62" fill="url(#starMid)"/>
+
+  <!-- Top-Right arm -->
+  <polygon points="106,46 60,62 74,45" fill="url(#starBright)"/>
+  <polygon points="106,46 78,68 60,62" fill="url(#starDark)"/>
+
+  <!-- Bottom-Right arm -->
+  <polygon points="88,100 60,62 78,68" fill="url(#starMid)"/>
+  <polygon points="88,100 60,80 60,62" fill="url(#starDark)"/>
+
+  <!-- Bottom-Left arm -->
+  <polygon points="32,100 60,62 60,80" fill="url(#starDark)"/>
+  <polygon points="32,100 42,68 60,62" fill="url(#starMid)"/>
+
+  <!-- Top-Left arm -->
+  <polygon points="14,46 42,68 60,62" fill="url(#starDark)"/>
+  <polygon points="14,46 60,62 46,45" fill="url(#starBright)"/>
+
+  <!-- Specular bevel highlights -->
+  <polyline points="60,12 46,45 14,46" stroke="#ffffff" stroke-opacity="0.45" stroke-width="1"/>
+  <polyline points="60,12 74,45 106,46" stroke="#ffffff" stroke-opacity="0.3" stroke-width="1"/>
+  <line x1="60" y1="12" x2="60" y2="62" stroke="#ffffff" stroke-opacity="0.35" stroke-width="0.8"/>
+</svg>
