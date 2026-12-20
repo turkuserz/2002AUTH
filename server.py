@@ -281,12 +281,31 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                     return False
         return True
 
-    def _send_security_headers(self) -> None:
+    def _send_security_headers(self, is_html: bool = False) -> None:
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, private")
+        if is_html:
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://media.giphy.com https://*.giphy.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'",
+            )
+
+    def _is_direct_asset_blocked(self) -> bool:
+        fetch_dest = (self.headers.get("Sec-Fetch-Dest") or "").lower()
+        fetch_mode = (self.headers.get("Sec-Fetch-Mode") or "").lower()
+        fetch_site = (self.headers.get("Sec-Fetch-Site") or "").lower()
+        # Block opening /app.js or /styles.css directly in browser tab or cross-site
+        if fetch_dest in ("document", "iframe") or fetch_mode == "navigate":
+            return True
+        if fetch_site and fetch_site not in ("same-origin", "same-site", "none"):
+            return True
+        return False
 
     def _send_json(self, status: int, payload: dict, signature: str | None = None) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -316,7 +335,7 @@ class StartAuthHandler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
-        self._send_security_headers()
+        self._send_security_headers(is_html=("text/html" in content_type))
         if download_name:
             safe_dl = download_name.replace('"', "").replace("\r", "").replace("\n", "")
             self.send_header("Content-Disposition", f'attachment; filename="{safe_dl}"')
@@ -368,11 +387,26 @@ class StartAuthHandler(BaseHTTPRequestHandler):
         if not self._check_shield(is_api=path.startswith("/api/")):
             return
 
+        if path == "/robots.txt":
+            txt = b"User-agent: *\nDisallow: /\n"
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(txt)))
+            self._send_security_headers()
+            self.end_headers()
+            self.wfile.write(txt)
+            return
         if path in ("/", "/index.html"):
             return self._send_file(BASE_DIR / "index.html", "text/html; charset=utf-8")
         if path == "/styles.css":
+            if self._is_direct_asset_blocked():
+                log_security_event(self._client_ip(), "BLOCKED_DIRECT_ASSET", path)
+                return self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "message": "ไม่อนุญาตให้เข้าถึงทรัพยากรนี้โดยตรง"})
             return self._send_file(BASE_DIR / "styles.css", "text/css; charset=utf-8")
         if path == "/app.js":
+            if self._is_direct_asset_blocked():
+                log_security_event(self._client_ip(), "BLOCKED_DIRECT_ASSET", path)
+                return self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "message": "ไม่อนุญาตให้เข้าถึงทรัพยากรนี้โดยตรง"})
             return self._send_file(BASE_DIR / "app.js", "application/javascript; charset=utf-8")
         if path == "/logo.svg":
             return self._send_file(BASE_DIR / "logo.svg", "image/svg+xml")
@@ -506,7 +540,7 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                 rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
             return self._send_json(HTTPStatus.OK, {"ok": True, "licenses": rows})
 
-        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "Endpoint not found"})
+        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "ไม่พบหน้านี้"})
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
@@ -820,7 +854,7 @@ class StartAuthHandler(BaseHTTPRequestHandler):
             log_security_event(ip, "KEY_ACTION", f"id={lid} action={action}")
             return self._send_json(HTTPStatus.OK, {"ok": True})
 
-        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "Endpoint not found"})
+        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "ไม่พบหน้านี้"})
 
 
 if __name__ == "__main__":
