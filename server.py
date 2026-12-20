@@ -256,6 +256,13 @@ class StartAuthHandler(BaseHTTPRequestHandler):
 
     def _check_shield(self, is_api: bool = True) -> bool:
         ip = self._client_ip()
+        raw_path = urlparse(self.path).path.lower()
+        blocked_prefixes = ("/.git", "/.env", "/.vscode", "/uploads", "/__pycache__")
+        blocked_exact = {"/server.py", "/.gitignore", "/dockerfile", "/render.yaml", "/procfile", "/readme.md", "/startauth.db"}
+        if any(raw_path.startswith(p) for p in blocked_prefixes) or raw_path in blocked_exact or raw_path.endswith(".db") or raw_path.endswith(".py"):
+            log_security_event(ip, "BLOCKED_SENSITIVE_PATH", raw_path)
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "message": "Access denied"})
+            return False
         with get_db() as conn:
             banned = conn.execute("SELECT reason FROM ip_blacklist WHERE ip = ?", (ip,)).fetchone()
         if banned:
@@ -380,8 +387,18 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                 if row:
                     fpath = UPLOADS_DIR / row["stored_name"]
                     ctype = mimetypes.guess_type(row["filename"])[0] or "application/octet-stream"
+                    log_security_event(self._client_ip(), "FILE_DOWNLOAD", f"id={fid} file={row['filename']}")
                     return self._send_file(fpath, ctype, row["filename"])
             return self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "ไม่พบไฟล์"})
+
+        if path == "/api/admin/logs":
+            sess = self._require_admin()
+            if not sess:
+                return
+            with get_db() as conn:
+                logs = [dict(r) for r in conn.execute("SELECT * FROM security_logs ORDER BY id DESC LIMIT 200").fetchall()]
+                bans = [dict(r) for r in conn.execute("SELECT * FROM ip_blacklist ORDER BY created_at DESC").fetchall()]
+            return self._send_json(HTTPStatus.OK, {"ok": True, "logs": logs, "bans": bans})
 
         if path == "/api/auth/session":
             sess = self._require_admin()
@@ -413,6 +430,23 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                     "apps": apps,
                 },
             )
+
+        if path == "/api/admin/ip-ban":
+            target_ip = str(body.get("ip", "")).strip()
+            reason = str(body.get("reason", "Manual ban")).strip()
+            if not target_ip:
+                return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "กรุณาระบุ IP"})
+            with get_db() as conn:
+                conn.execute("INSERT OR REPLACE INTO ip_blacklist (ip, reason, created_at) VALUES (?, ?, ?)", (target_ip, reason, iso_now()))
+            log_security_event(ip, "IP_BAN", f"target={target_ip} reason={reason}")
+            return self._send_json(HTTPStatus.OK, {"ok": True})
+
+        if path == "/api/admin/ip-unban":
+            target_ip = str(body.get("ip", "")).strip()
+            with get_db() as conn:
+                conn.execute("DELETE FROM ip_blacklist WHERE ip = ?", (target_ip,))
+            log_security_event(ip, "IP_UNBAN", f"target={target_ip}")
+            return self._send_json(HTTPStatus.OK, {"ok": True})
 
         if path == "/api/admin/apps":
             if not self._require_admin():
@@ -498,6 +532,7 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                     "INSERT INTO hosted_files (title, filename, stored_name, size_bytes, created_at) VALUES (?, ?, ?, ?, ?)",
                     (title, safe_name, stored_name, len(data), iso_now()),
                 )
+            log_security_event(ip, "FILE_UPLOAD", f"file={safe_name} size={len(data)}")
             return self._send_json(HTTPStatus.CREATED, {"ok": True, "message": "อัปโหลดไฟล์สำเร็จ"})
 
         body = self._read_body_dict()
@@ -575,6 +610,7 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                 if req_type == "init":
                     new_sid = secrets.token_hex(16)
                     CLIENT_SESSIONS[new_sid] = {"app_id": app["app_id"], "enckey": enckey, "secret": app["app_secret"]}
+                    log_security_event(ip, "CLIENT_INIT", f"app={app['name']}")
                     num_keys = conn.execute("SELECT COUNT(*) AS c FROM licenses WHERE app_id = ?", (app["app_id"],)).fetchone()["c"]
                     return send_signed(
                         HTTPStatus.OK,
@@ -601,8 +637,10 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                     hwid = str(body.get("hwid", "")).strip()
                     lic = conn.execute("SELECT * FROM licenses WHERE license_key = ? AND app_id = ?", (key_str, app["app_id"])).fetchone()
                     if not lic:
+                        log_security_event(ip, "CLIENT_LOGIN_FAIL", f"key={key_str} reason=invalid")
                         return send_signed(HTTPStatus.NOT_FOUND, {"success": False, "message": "Invalid license key"}, app["app_secret"], active_enc)
                     if lic["status"] == "banned":
+                        log_security_event(ip, "CLIENT_LOGIN_FAIL", f"key={key_str} reason=banned")
                         return send_signed(HTTPStatus.FORBIDDEN, {"success": False, "message": "License key is banned"}, app["app_secret"], active_enc)
                     if lic["expires_at"] and lic["expires_at"] < iso_now():
                         conn.execute("UPDATE licenses SET status = 'expired' WHERE id = ?", (lic["id"],))
@@ -618,7 +656,9 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                                 (hwid, ip, exp, lic["id"]),
                             )
                     elif lic["hwid"] != hwid and hwid:
+                        log_security_event(ip, "CLIENT_HWID_MISMATCH", f"key={key_str}")
                         return send_signed(HTTPStatus.FORBIDDEN, {"success": False, "message": "HWID mismatch"}, app["app_secret"], active_enc)
+                    log_security_event(ip, "CLIENT_LOGIN_OK", f"key={key_str}")
 
                     vars_map = {
                         r["var_name"]: r["var_value"]
@@ -661,6 +701,23 @@ class StartAuthHandler(BaseHTTPRequestHandler):
         if not self._require_admin():
             return
 
+        if path == "/api/admin/ip-ban":
+            target_ip = str(body.get("ip", "")).strip()
+            reason = str(body.get("reason", "Manual ban")).strip()
+            if not target_ip:
+                return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "กรุณาระบุ IP"})
+            with get_db() as conn:
+                conn.execute("INSERT OR REPLACE INTO ip_blacklist (ip, reason, created_at) VALUES (?, ?, ?)", (target_ip, reason, iso_now()))
+            log_security_event(ip, "IP_BAN", f"target={target_ip} reason={reason}")
+            return self._send_json(HTTPStatus.OK, {"ok": True})
+
+        if path == "/api/admin/ip-unban":
+            target_ip = str(body.get("ip", "")).strip()
+            with get_db() as conn:
+                conn.execute("DELETE FROM ip_blacklist WHERE ip = ?", (target_ip,))
+            log_security_event(ip, "IP_UNBAN", f"target={target_ip}")
+            return self._send_json(HTTPStatus.OK, {"ok": True})
+
         if path == "/api/admin/apps":
             action = str(body.get("action", "create"))
             with get_db() as conn:
@@ -670,12 +727,10 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                     if not name:
                         return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "กรุณากรอกชื่อแอป"})
                     conn.execute(
-                        """
-                        INSERT INTO apps (name, owner_id, app_id, app_secret, version, security_mode, status, created_at)
-                        VALUES (?, ?, ?, ?, ?, 'compat', 'active', ?)
-                        """,
+                        "INSERT INTO apps (name, owner_id, app_id, app_secret, version, security_mode, status, created_at) VALUES (?, ?, ?, ?, ?, 'compat', 'active', ?)",
                         (name, secrets.token_hex(12), secrets.token_hex(12), secrets.token_hex(32), version, iso_now()),
                     )
+                    log_security_event(ip, "APP_CREATE", f"name={name}")
                 elif action == "toggle_strict":
                     aid = int(body.get("id", 0))
                     row = conn.execute("SELECT security_mode FROM apps WHERE id = ?", (aid,)).fetchone()
@@ -707,9 +762,11 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                             "INSERT OR REPLACE INTO global_vars (app_id, var_name, var_value, updated_at) VALUES (?, ?, ?, ?)",
                             (app_id, var_name, var_value, iso_now()),
                         )
+                    log_security_event(ip, "VAR_SAVE", f"var={var_name}")
                 elif action == "delete":
                     vid = int(body.get("id", 0))
                     conn.execute("DELETE FROM global_vars WHERE id = ?", (vid,))
+                    log_security_event(ip, "VAR_DELETE", f"id={vid}")
             return self._send_json(HTTPStatus.OK, {"ok": True})
 
         if path == "/api/admin/files/delete":
@@ -721,6 +778,7 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                     if fpath.exists():
                         fpath.unlink()
                     conn.execute("DELETE FROM hosted_files WHERE id = ?", (fid,))
+                    log_security_event(ip, "FILE_DELETE", f"id={fid}")
             return self._send_json(HTTPStatus.OK, {"ok": True})
 
         if path == "/api/admin/licenses/generate":
@@ -742,6 +800,7 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                         (app_id, k, note, days, expires_at, iso_now()),
                     )
                     created.append(k)
+            log_security_event(ip, "KEY_CREATE", f"count={len(created)} prefix={prefix}")
             return self._send_json(HTTPStatus.CREATED, {"ok": True, "keys": created})
 
         if path == "/api/admin/licenses/action":
@@ -758,6 +817,7 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                     conn.execute("UPDATE licenses SET status = ? WHERE id = ?", (nxt, lid))
                 elif action == "delete":
                     conn.execute("DELETE FROM licenses WHERE id = ?", (lid,))
+            log_security_event(ip, "KEY_ACTION", f"id={lid} action={action}")
             return self._send_json(HTTPStatus.OK, {"ok": True})
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "Endpoint not found"})

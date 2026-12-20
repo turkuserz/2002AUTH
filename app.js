@@ -1,6 +1,5 @@
 (() => {
-  const TOKEN_KEY = 'startauth_admin_token';
-
+  const TOKEN_KEY = '2002auth_admin_token';
   const authScreen = document.getElementById('auth-screen');
   const vaultMount = document.getElementById('startauth-vault-mount');
   const loginForm = document.getElementById('login-form');
@@ -9,70 +8,33 @@
   const togglePwBtn = document.getElementById('toggle-pw');
   const eyeOpen = document.getElementById('eye-icon-open');
   const eyeClosed = document.getElementById('eye-icon-closed');
-  const loginBtn = document.getElementById('btn-login');
-  const feedbackEl = document.getElementById('login-feedback');
+  const loginFeedback = document.getElementById('login-feedback');
   const toastContainer = document.getElementById('toast-container');
+  const pwMeterSpans = document.querySelectorAll('#pw-meter span');
 
-  const TABS = [
-    {
-      id: 'tab-overview',
-      label: 'แดชบอร์ดภาพรวม',
-      icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>',
-    },
-    {
-      id: 'tab-apps',
-      label: 'แอปพลิเคชัน Auth',
-      icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>',
-    },
-    {
-      id: 'tab-variables',
-      label: 'ฝากของ Global Variable',
-      icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>',
-    },
-    {
-      id: 'tab-downloads',
-      label: 'ฝากโปรแกรม',
-      icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>',
-    },
-    {
-      id: 'tab-licenses',
-      label: 'จัดการคีย์ไลเซนส์',
-      icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
-    },
-    {
-      id: 'tab-generator',
-      label: 'สร้างคีย์ใหม่',
-      icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>',
-    },
-  ];
-
-  let state = {
+  const state = {
     token: localStorage.getItem(TOKEN_KEY) || '',
     username: '',
     role: 'Owner',
-    activeTab: 'tab-overview',
+    activeTab: 'overview',
     stats: { total: 0, active: 0, used: 0, banned: 0 },
     apps: [],
     variables: [],
     files: [],
     licenses: [],
-    revealedSecrets: {},
-    varSearch: '',
-    licSearch: '',
-    varModal: null,
-    pendingUploadFile: null,
+    logs: [],
+    bans: [],
+    selectedAppId: '',
+    searchQuery: '',
+    logFilter: '',
   };
 
   function showToast(message, type = 'info') {
-    const toast = document.createElement('div');
-    toast.className = `toast ${type === 'error' ? 'toast--error' : type === 'success' ? 'toast--success' : ''}`;
-    toast.textContent = message;
-    toastContainer.appendChild(toast);
-    setTimeout(() => {
-      toast.style.opacity = '0';
-      toast.style.transition = 'opacity 0.2s ease';
-      setTimeout(() => toast.remove(), 220);
-    }, 2800);
+    const el = document.createElement('div');
+    el.className = `toast ${type}`;
+    el.textContent = message;
+    toastContainer.appendChild(el);
+    setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 250); }, 3200);
   }
 
   function escapeHtml(str) {
@@ -80,12 +42,13 @@
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   async function copyText(text, label = 'คัดลอกแล้ว') {
     try {
-      await navigator.clipboard.writeText(String(text));
+      await navigator.clipboard.writeText(text);
       showToast(label, 'success');
     } catch {
       showToast('ไม่สามารถคัดลอกได้', 'error');
@@ -93,10 +56,10 @@
   }
 
   function formatThaiDate(iso) {
-    if (!iso) return 'ถาวร';
+    if (!iso) return '—';
     const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso;
-    return `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear() + 543}`;
+    if (Number.isNaN(d.getTime())) return escapeHtml(iso);
+    return d.toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' });
   }
 
   function formatBytes(bytes) {
@@ -104,110 +67,87 @@
     const k = 1024;
     const sizes = ['B', 'KB', 'MB', 'GB'];
     const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return `${(bytes / Math.pow(k, i)).toFixed(i === 0 ? 0 : 2)} ${sizes[i]}`;
+    return `${(bytes / Math.pow(k, i)).toFixed(1)} ${sizes[i]}`;
   }
 
   async function apiFetch(url, options = {}) {
     const headers = { ...(options.headers || {}) };
     if (state.token) headers.Authorization = `Bearer ${state.token}`;
-    if (options.body && typeof options.body !== 'string' && !(options.body instanceof ArrayBuffer)) {
+    if (options.body && typeof options.body === 'string' && !headers['Content-Type']) {
       headers['Content-Type'] = 'application/json';
-      options.body = JSON.stringify(options.body);
     }
     const res = await fetch(url, { ...options, headers });
-    const data = await res.json().catch(() => ({ ok: false, message: 'Server error' }));
-    if (res.status === 401 && state.token && !url.includes('/api/auth/login')) {
+    const data = await res.json().catch(() => ({ ok: false, message: 'Invalid JSON' }));
+    if (res.status === 401 && !url.includes('/api/auth/login')) {
       logout(false);
+      throw new Error(data.message || 'เซสชันหมดอายุ');
     }
-    return { ok: res.ok && data.ok !== false, data };
+    if (!res.ok) throw new Error(data.message || 'เกิดข้อผิดพลาด');
+    return data;
   }
 
-  togglePwBtn.addEventListener('click', () => {
-    const isPw = passwordInput.type === 'password';
-    passwordInput.type = isPw ? 'text' : 'password';
-    eyeOpen.classList.toggle('hidden', isPw);
-    eyeClosed.classList.toggle('hidden', !isPw);
-  });
-
-  loginForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const username = usernameInput.value.trim();
-    const password = passwordInput.value;
-    if (!username || !password) {
-      feedbackEl.textContent = 'กรุณากรอกชื่อผู้ใช้และรหัสผ่าน';
-      feedbackEl.className = 'is-error';
-      return;
-    }
-
-    loginBtn.disabled = true;
-    const span = loginBtn.querySelector('span');
-    const orig = span.textContent;
-    span.textContent = 'กำลังตรวจสอบ...';
-    feedbackEl.textContent = '';
-
-    const { ok, data } = await apiFetch('/api/auth/login', {
-      method: 'POST',
-      body: { username, password },
-    });
-
-    loginBtn.disabled = false;
-    span.textContent = orig;
-
-    if (!ok) {
-      feedbackEl.textContent = data.message || 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง';
-      feedbackEl.className = 'is-error';
-      showToast(feedbackEl.textContent, 'error');
-      return;
-    }
-
-    state.token = data.token;
-    state.username = data.username;
-    state.role = data.role || 'Owner';
-    localStorage.setItem(TOKEN_KEY, state.token);
-    showToast('เข้าสู่ระบบสำเร็จ', 'success');
-    await enterVault();
-  });
-
   async function logout(notify = true) {
-    if (state.token) {
-      await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
-    }
+    try {
+      if (state.token) await fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${state.token}` } });
+    } catch {}
     state.token = '';
     localStorage.removeItem(TOKEN_KEY);
     vaultMount.innerHTML = '';
     authScreen.classList.remove('hidden');
-    passwordInput.value = '';
-    feedbackEl.textContent = '';
     if (notify) showToast('ออกจากระบบแล้ว');
   }
 
   async function loadAllData() {
-    const [ov, vars, files, lics] = await Promise.all([
+    const [ov, vars, files, lics, logsData] = await Promise.all([
       apiFetch('/api/admin/overview'),
-      apiFetch(`/api/admin/variables?q=${encodeURIComponent(state.varSearch)}`),
+      apiFetch('/api/admin/variables'),
       apiFetch('/api/admin/files'),
-      apiFetch(`/api/admin/licenses?q=${encodeURIComponent(state.licSearch)}`),
+      apiFetch('/api/admin/licenses'),
+      apiFetch('/api/admin/logs'),
     ]);
-    if (ov.ok) {
-      state.stats = ov.data.stats;
-      state.apps = ov.data.apps || [];
-      state.username = ov.data.username;
-      state.role = ov.data.role || 'Owner';
-    }
-    if (vars.ok) state.variables = vars.data.variables || [];
-    if (files.ok) state.files = files.data.files || [];
-    if (lics.ok) state.licenses = lics.data.licenses || [];
+    state.username = ov.username;
+    state.role = ov.role || 'Owner';
+    state.stats = ov.stats;
+    state.apps = ov.apps || [];
+    state.variables = vars.variables || [];
+    state.files = files.files || [];
+    state.licenses = lics.licenses || [];
+    state.logs = logsData.logs || [];
+    state.bans = logsData.bans || [];
+    if (!state.selectedAppId && state.apps.length) state.selectedAppId = state.apps[0].app_id;
   }
 
   async function enterVault() {
-    authScreen.classList.add('hidden');
-    await loadAllData();
-    renderVault();
+    try {
+      await loadAllData();
+      authScreen.classList.add('hidden');
+      renderVault();
+    } catch (err) {
+      showToast(err.message, 'error');
+      logout(false);
+    }
   }
 
   function renderVault() {
-    const currentTabObj = TABS.find((t) => t.id === state.activeTab) || TABS[0];
+    const tabs = [
+      { id: 'overview', label: 'ภาพรวมระบบ', icon: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>' },
+      { id: 'apps', label: 'แอปพลิเคชัน', icon: '<path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>' },
+      { id: 'variables', label: 'Global Variables', icon: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>' },
+      { id: 'downloads', label: 'ฝากโปรแกรม', icon: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>' },
+      { id: 'licenses', label: 'คีย์ไลเซนส์', icon: '<path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>' },
+      { id: 'generator', label: 'สร้างคีย์ใหม่', icon: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/>' },
+      { id: 'logs', label: 'Logs &amp; ป้องกัน IP', icon: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>' },
+    ];
+
     const apiBase = `${window.location.origin}/api/1.2`;
+    let bodyHtml = '';
+    if (state.activeTab === 'overview') bodyHtml = renderOverviewTab(apiBase);
+    else if (state.activeTab === 'apps') bodyHtml = renderAppsTab(apiBase);
+    else if (state.activeTab === 'variables') bodyHtml = renderVariablesTab();
+    else if (state.activeTab === 'downloads') bodyHtml = renderDownloadsTab();
+    else if (state.activeTab === 'licenses') bodyHtml = renderLicensesTab();
+    else if (state.activeTab === 'generator') bodyHtml = renderGeneratorTab();
+    else if (state.activeTab === 'logs') bodyHtml = renderLogsTab();
 
     vaultMount.innerHTML = `
       <div class="app-layout">
@@ -216,719 +156,350 @@
             <img src="./logo.svg" alt="2002auth">
             <div>
               <div class="sidebar-brand-title">2002auth</div>
-              <div class="sidebar-brand-sub">LICENSE CONTROL</div>
+              <div class="sidebar-brand-sub">ARSHI SECURITY VAULT</div>
             </div>
           </div>
           <div class="menu-section-label">เมนูหลัก</div>
-          <nav class="sidebar-nav">
-            ${TABS.map(
-              (t) => `
-              <button class="nav-item ${state.activeTab === t.id ? 'active' : ''}" data-tab="${t.id}">
-                ${t.icon}
-                <span>${t.label}</span>
-              </button>`
-            ).join('')}
-          </nav>
+          ${tabs.map(t => `
+            <button class="nav-item ${state.activeTab === t.id ? 'active' : ''}" data-tab="${t.id}">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${t.icon}</svg>
+              <span>${t.label}</span>
+            </button>
+          `).join('')}
           <div class="sidebar-footer">
-            <div class="sidebar-user">
-              <img src="./logo.svg" alt="User">
-              <div style="min-width:0;">
-                <div class="sidebar-username">${escapeHtml(state.username)}</div>
-                <div class="sidebar-role">${escapeHtml(state.role)}</div>
+            <div class="user-chip">
+              <div class="user-chip-avatar">${escapeHtml((state.username || 'A')[0].toUpperCase())}</div>
+              <div>
+                <div class="user-chip-name">${escapeHtml(state.username)}</div>
+                <div class="user-chip-role">● ${escapeHtml(state.role)}</div>
               </div>
             </div>
-            <button class="logout-icon-btn" id="btn-logout" title="ออกจากระบบ">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>
-              </svg>
-            </button>
+            <button class="btn btn-danger" id="btn-logout">ออกจากระบบ</button>
           </div>
         </aside>
-
-        <main class="main-content">
-          <header class="top-bar">
-            <h2 id="page-title" class="page-title">${currentTabObj.label}</h2>
-          </header>
-
-          ${state.activeTab === 'tab-overview' ? renderOverviewTab(apiBase) : ''}
-          ${state.activeTab === 'tab-apps' ? renderAppsTab(apiBase) : ''}
-          ${state.activeTab === 'tab-variables' ? renderVariablesTab() : ''}
-          ${state.activeTab === 'tab-downloads' ? renderDownloadsTab() : ''}
-          ${state.activeTab === 'tab-licenses' ? renderLicensesTab() : ''}
-          ${state.activeTab === 'tab-generator' ? renderGeneratorTab() : ''}
-        </main>
+        <main class="main-content">${bodyHtml}</main>
       </div>
-      ${state.varModal ? renderVarModal() : ''}
     `;
-
     bindEvents();
   }
 
   function renderOverviewTab(apiBase) {
     return `
-      <section class="stats-grid">
-        <div class="stat-card blue-glow">
-          <div class="stat-top">
-            <div class="stat-icon-box">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-            </div>
-            <span class="stat-pill">Total Keys</span>
-          </div>
-          <div class="stat-label">คีย์ทั้งหมด</div>
-          <div id="st-total" class="stat-value">${state.stats.total}</div>
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">ภาพรวมระบบ 2002auth</h1>
+          <p class="page-sub">ตรวจสอบคีย์ไลเซนส์, ฝากโปรแกรม, Global Variables และบันทึกความปลอดภัย</p>
         </div>
-
-        <div class="stat-card green-glow">
-          <div class="stat-top">
-            <div class="stat-icon-box">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-            </div>
-            <span class="stat-pill">Active</span>
-          </div>
-          <div class="stat-label">คีย์ที่ใช้งานได้</div>
-          <div id="st-active" class="stat-value">${state.stats.active}</div>
+        <button class="btn btn-primary" id="btn-refresh">รีเฟรชข้อมูล</button>
+      </div>
+      <div class="stats-grid">
+        <div class="stat-card"><div class="stat-label">คีย์ทั้งหมด</div><div class="stat-val">${state.stats.total}</div></div>
+        <div class="stat-card"><div class="stat-label">คีย์ใช้งานได้</div><div class="stat-val" style="color:#34d399">${state.stats.active}</div></div>
+        <div class="stat-card"><div class="stat-label">ผูก HWID แล้ว</div><div class="stat-val">${state.stats.used}</div></div>
+        <div class="stat-card"><div class="stat-label">คีย์ถูกแบน</div><div class="stat-val" style="color:#fb7185">${state.stats.banned}</div></div>
+      </div>
+      <div class="panel-card">
+        <h3>การเชื่อมต่อ Client API (/api/1.2)</h3>
+        <div class="form-grid">
+          <div class="field"><label>API Endpoint</label><input readonly class="mono" value="${escapeHtml(apiBase)}"></div>
+          <div class="field"><label>จำนวนแอปพลิเคชัน</label><input readonly value="${state.apps.length} Apps"></div>
+          <div class="field"><label>ไฟล์โปรแกรมที่ฝากไว้</label><input readonly value="${state.files.length} Files"></div>
+          <div class="field"><label>IP ที่ถูกแบน</label><input readonly value="${state.bans.length} IPs"></div>
         </div>
-
-        <div class="stat-card purple-glow">
-          <div class="stat-top">
-            <div class="stat-icon-box">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-            </div>
-            <span class="stat-pill">Bound</span>
-          </div>
-          <div class="stat-label">ผูกเครื่องแล้ว</div>
-          <div id="st-used" class="stat-value">${state.stats.used}</div>
-        </div>
-
-        <div class="stat-card red-glow">
-          <div class="stat-top">
-            <div class="stat-icon-box">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>
-            </div>
-            <span class="stat-pill">Banned</span>
-          </div>
-          <div class="stat-label">ถูกแบน</div>
-          <div id="st-banned" class="stat-value">${state.stats.banned}</div>
-        </div>
-      </section>
-
-      <section class="card">
-        <div class="card-title">API Endpoint</div>
-        <div class="card-sub">URL สำหรับเชื่อมต่อโปรแกรมของเว็บนี้</div>
-        <div style="margin-top:16px;">
-          <label class="field-label">API URL</label>
-          <input id="ov-api-url" class="field-input mono" readonly value="${escapeHtml(apiBase)}">
-        </div>
-      </section>
+      </div>
     `;
   }
 
   function renderAppsTab(apiBase) {
     return `
-      <section class="card">
-        <div class="card-title">สร้างแอปพลิเคชันใหม่</div>
-        <div class="card-sub">สร้าง App ID, Owner ID และ Secret สำหรับเชื่อมต่อโปรแกรม</div>
-        <form id="create-app-form" class="inline-app-form">
-          <div>
-            <label class="field-label">ชื่อแอป</label>
-            <input id="new-app-name" class="field-input" placeholder="เช่น MyProgram" required>
-          </div>
-          <div>
-            <label class="field-label">เวอร์ชัน</label>
-            <input id="new-app-ver" class="field-input" value="1.0" required>
-          </div>
-          <button type="submit" class="btn-white">+ สร้างแอป</button>
-        </form>
-      </section>
-
-      <div class="section-header-row">
-        <h3 style="font-size:17px;font-weight:700;">แอปพลิเคชันของคุณ</h3>
-        <button class="btn-dark" id="btn-refresh-apps">รีเฟรช</button>
+      <div class="page-header">
+        <div><h1 class="page-title">จัดการแอปพลิเคชัน</h1><p class="page-sub">สร้าง App ID, Owner ID และ Secret สำหรับโปรแกรมของคุณ</p></div>
       </div>
-
-      <section class="apps-grid">
-        ${state.apps
-          .map((a) => {
-            const revealed = !!state.revealedSecrets[a.id];
-            const secretDisplay = revealed ? a.app_secret : '••••••••••••••••';
-            const modeUpper = (a.security_mode || 'compat').toUpperCase();
-            return `
-            <article class="app-card">
-              <div class="app-card-head">
-                <div class="app-monogram">${escapeHtml((a.name || 'A')[0].toUpperCase())}</div>
-                <div>
-                  <div style="font-weight:700;font-size:15px;">${escapeHtml(a.name)}</div>
-                  <div class="app-pills" style="margin-top:4px;">
-                    <span class="pill-tag">${a.status === 'active' ? 'ใช้งานอยู่' : 'หยุดชั่วคราว'}</span>
-                    <span class="pill-tag">${modeUpper}</span>
-                  </div>
-                </div>
-              </div>
-
-              <div class="app-mini-grid">
-                <div class="mini-box">
-                  <div class="mini-box-label">ชื่อแอปพลิเคชัน</div>
-                  <div class="mini-box-row">
-                    <span class="mini-box-val">${escapeHtml(a.name)}</span>
-                    <button class="btn-dark" data-copy="${escapeHtml(a.name)}">คัดลอก</button>
-                  </div>
-                </div>
-                <div class="mini-box">
-                  <div class="mini-box-label">โหมดความปลอดภัย</div>
-                  <div class="mini-box-row">
-                    <span class="mini-box-val">${escapeHtml(a.security_mode)}</span>
-                    <button class="btn-dark" data-copy="${escapeHtml(a.security_mode)}">คัดลอก</button>
-                  </div>
-                </div>
-                <div class="mini-box">
-                  <div class="mini-box-label">เวอร์ชัน</div>
-                  <div class="mini-box-row">
-                    <span class="mini-box-val">v${escapeHtml(a.version)}</span>
-                    <button class="btn-dark" data-copy="${escapeHtml(a.version)}">คัดลอก</button>
-                  </div>
-                </div>
-                <div class="mini-box">
-                  <div class="mini-box-label">Owner ID</div>
-                  <div class="mini-box-row">
-                    <span class="mini-box-val">${escapeHtml(a.owner_id)}</span>
-                    <button class="btn-dark" data-copy="${escapeHtml(a.owner_id)}">คัดลอก</button>
-                  </div>
-                </div>
-                <div class="mini-box">
-                  <div class="mini-box-label">Application ID</div>
-                  <div class="mini-box-row">
-                    <span class="mini-box-val">${escapeHtml(a.app_id)}</span>
-                    <button class="btn-dark" data-copy="${escapeHtml(a.app_id)}">คัดลอก</button>
-                  </div>
-                </div>
-                <div class="mini-box">
-                  <div class="mini-box-label">ที่อยู่ API</div>
-                  <div class="mini-box-row">
-                    <span class="mini-box-val">${escapeHtml(apiBase)}</span>
-                    <button class="btn-dark" data-copy="${escapeHtml(apiBase)}">คัดลอก</button>
-                  </div>
-                </div>
-              </div>
-
-              <div class="mini-box">
-                <div class="mini-box-label">Application Secret</div>
-                <div class="mini-box-row">
-                  <span class="mini-box-val">${escapeHtml(secretDisplay)}</span>
-                  <div style="display:flex;gap:6px;">
-                    <button class="btn-dark" data-copy="${escapeHtml(a.app_secret)}">คัดลอก</button>
-                    <button class="btn-dark" data-toggle-secret="${a.id}">${revealed ? 'ซ่อน' : 'แสดง'}</button>
-                  </div>
-                </div>
-              </div>
-
-              <button class="btn-white" style="width:100%;" data-copy-all-app="${a.id}">⧉ คัดลอกข้อมูลทั้งหมด</button>
-
-              <div style="display:flex;gap:8px;">
-                <button class="btn-dark" data-toggle-strict="${a.id}">สลับ Strict</button>
-                <button class="btn-dark btn-dark--danger" data-del-app="${a.id}">ลบแอป</button>
-              </div>
-            </article>`;
-          })
-          .join('')}
-      </section>
+      <div class="panel-card">
+        <h3>สร้างแอปพลิเคชันใหม่</h3>
+        <div class="form-grid">
+          <div class="field"><label>ชื่อแอป (App Name)</label><input id="new-app-name" placeholder="เช่น 2002LOADER"></div>
+          <div class="field"><label>เวอร์ชัน</label><input id="new-app-ver" value="1.0"></div>
+          <div class="field" style="display:flex;align-items:flex-end"><button class="btn btn-primary" id="btn-create-app" style="width:100%">+ สร้างแอป</button></div>
+        </div>
+      </div>
+      <div class="panel-card table-wrap">
+        <table>
+          <thead><tr><th>ชื่อแอป</th><th>Owner ID</th><th>App Secret</th><th>เวอร์ชัน</th><th>จัดการ</th></tr></thead>
+          <tbody>
+            ${state.apps.map(a => `
+              <tr>
+                <td><strong>${escapeHtml(a.name)}</strong></td>
+                <td class="mono">${escapeHtml(a.owner_id)} <button class="btn btn-sm" onclick="window.__copy('${escapeHtml(a.owner_id)}')">คัดลอก</button></td>
+                <td class="mono">${escapeHtml(a.app_secret.slice(0, 14))}... <button class="btn btn-sm" onclick="window.__copy('${escapeHtml(a.app_secret)}')">คัดลอก</button></td>
+                <td>${escapeHtml(a.version)}</td>
+                <td><button class="btn btn-danger btn-sm" data-del-app="${a.id}">ลบ</button></td>
+              </tr>
+            `).join('') || '<tr><td colspan="5">ยังไม่มีแอป</td></tr>'}
+          </tbody>
+        </table>
+      </div>
     `;
   }
 
   function renderVariablesTab() {
-    const rows = state.variables.length
-      ? state.variables
-          .map(
-            (v) => `
-          <tr>
-            <td><span class="key-badge">${escapeHtml(v.var_name)}</span></td>
-            <td>${escapeHtml(v.app_name || v.app_id)}</td>
-            <td class="mono" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(v.var_value)}</td>
-            <td>
-              <div style="display:flex;gap:6px;">
-                <button class="btn-dark" data-copy="${escapeHtml(v.var_value)}">คัดลอกค่า</button>
-                <button class="btn-dark" data-edit-var="${v.id}">แก้ไข</button>
-                <button class="btn-dark btn-dark--danger" data-del-var="${v.id}">ลบ</button>
-              </div>
-            </td>
-          </tr>`
-          )
-          .join('')
-      : `<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:28px;">ยังไม่มี Global Variable</td></tr>`;
-
     return `
-      <div class="section-header-row">
-        <div>
-          <div style="font-weight:700;font-size:15px;">ระบบฝากของ Global Variable & File Vault</div>
-          <div class="card-sub">ฝากค่าคอนฟิก สคริปต์ หรือไฟล์ให้โปรแกรมยืนยันคีย์ผ่าน API Auth ก่อนดึงไปใช้งาน</div>
-        </div>
-        <button class="btn-white" id="btn-open-var-modal">+ สร้าง Global Variable</button>
+      <div class="page-header">
+        <div><h1 class="page-title">Global Variables</h1><p class="page-sub">เก็บค่าตัวแปรฝั่งเซิร์ฟเวอร์ให้โปรแกรมดึงไปใช้งานหลังล็อกอินผ่าน</p></div>
       </div>
-
-      <section class="card">
-        <div class="section-header-row">
-          <div class="card-title">รายการตัวแปร</div>
-          <div style="display:flex;gap:8px;align-items:center;">
-            <input id="search-vars" class="field-input" style="width:240px;" placeholder="ค้นหาชื่อตัวแปร / แอป..." value="${escapeHtml(state.varSearch)}">
-            <button class="btn-dark" id="btn-refresh-vars">รีเฟรช</button>
-          </div>
+      <div class="panel-card">
+        <h3>เพิ่ม / แก้ไข Global Variable</h3>
+        <div class="form-grid">
+          <div class="field"><label>แอปพลิเคชัน</label><select id="var-app">${state.apps.map(a => `<option value="${escapeHtml(a.app_id)}">${escapeHtml(a.name)}</option>`).join('')}</select></div>
+          <div class="field"><label>ชื่อตัวแปร (Var Name)</label><input id="var-name" placeholder="เช่น CONFIG_URL"></div>
+          <div class="field"><label>ค่าตัวแปร (Var Value)</label><input id="var-value" placeholder="ค่าที่ต้องการส่งให้โปรแกรม"></div>
+          <div class="field" style="display:flex;align-items:flex-end"><button class="btn btn-primary" id="btn-save-var" style="width:100%">บันทึกตัวแปร</button></div>
         </div>
-        <div class="table-scroll">
-          <table>
-            <thead>
-              <tr><th>Variable Name</th><th>แอปพลิเคชัน</th><th>ข้อมูลที่ฝากไว้</th><th>จัดการ</th></tr>
-            </thead>
-            <tbody>${rows}</tbody>
-          </table>
-        </div>
-      </section>
+      </div>
+      <div class="panel-card table-wrap">
+        <table>
+          <thead><tr><th>ชื่อตัวแปร</th><th>ค่า (Value)</th><th>อัปเดตล่าสุด</th><th>จัดการ</th></tr></thead>
+          <tbody>
+            ${state.variables.map(v => `
+              <tr>
+                <td class="mono"><strong>${escapeHtml(v.var_name)}</strong></td>
+                <td class="mono">${escapeHtml(v.var_value)}</td>
+                <td>${formatThaiDate(v.updated_at)}</td>
+                <td><button class="btn btn-danger btn-sm" data-del-var="${v.id}">ลบ</button></td>
+              </tr>
+            `).join('') || '<tr><td colspan="4">ยังไม่มีตัวแปร</td></tr>'}
+          </tbody>
+        </table>
+      </div>
     `;
   }
 
   function renderDownloadsTab() {
-    const rows = state.files.length
-      ? state.files
-          .map((f) => {
-            const dlUrl = `${window.location.origin}/api/files/${f.id}/${encodeURIComponent(f.filename)}`;
-            return `
-            <tr>
-              <td>${escapeHtml(f.title)}</td>
-              <td class="mono">${escapeHtml(f.filename)}</td>
-              <td>${formatBytes(f.size_bytes)}</td>
-              <td>
-                <div style="display:flex;gap:6px;align-items:center;">
-                  <a href="${dlUrl}" target="_blank" class="btn-dark" style="text-decoration:none;">ดาวน์โหลด</a>
-                  <button class="btn-dark" data-copy="${escapeHtml(dlUrl)}">คัดลอกลิงก์</button>
-                </div>
-              </td>
-              <td><button class="btn-dark btn-dark--danger" data-del-file="${f.id}">ลบ</button></td>
-            </tr>`;
-          })
-          .join('')
-      : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:28px;">ยังไม่มีไฟล์ที่ฝากไว้</td></tr>`;
-
     return `
-      <section class="card">
-        <div class="card-title">ฝากโปรแกรม</div>
-        <div class="card-sub">อัปโหลดไฟล์เพื่อสร้างลิงก์ดาวน์โหลดตรง</div>
-        <form id="upload-file-form" style="margin-top:18px;display:flex;flex-direction:column;gap:14px;">
-          <div>
-            <label class="field-label">ชื่อรายการ</label>
-            <input id="up-title" class="field-input" placeholder="เช่น Loader v1.0" required>
-          </div>
-          <div>
-            <label class="field-label">เลือกไฟล์ (รองรับไฟล์ใหญ่หลาย GB)</label>
-            <label class="file-dropzone">
-              <span class="plus-box">+</span>
-              <span id="up-file-label">${state.pendingUploadFile ? escapeHtml(state.pendingUploadFile.name) : 'เลือกไฟล์ที่ต้องการอัปโหลด'}</span>
-              <input type="file" id="up-file-input" class="hidden">
-            </label>
-          </div>
-          <button type="submit" class="btn-white" style="width:100%;">อัปโหลดไฟล์</button>
-        </form>
-      </section>
-
-      <section class="card">
-        <div class="section-header-row">
-          <div class="card-title">ไฟล์ที่ฝากไว้</div>
-          <button class="btn-dark" id="btn-refresh-files">รีเฟรช</button>
+      <div class="page-header">
+        <div><h1 class="page-title">ฝากโปรแกรม (Hosted Files)</h1><p class="page-sub">อัปโหลดไฟล์ .exe, .zip, .dll หรือตัวอัปเดตเพื่อให้โปรแกรมดาวน์โหลดได้จริง 100%</p></div>
+      </div>
+      <div class="panel-card">
+        <h3>อัปโหลดไฟล์ใหม่ (สูงสุด 100 MB)</h3>
+        <div class="form-grid">
+          <div class="field"><label>ชื่อเรียกไฟล์</label><input id="up-title" placeholder="เช่น 2002 Loader v2"></div>
+          <div class="field"><label>เลือกไฟล์จากเครื่อง</label><input id="up-file" type="file"></div>
+          <div class="field" style="display:flex;align-items:flex-end"><button class="btn btn-primary" id="btn-upload-file" style="width:100%">อัปโหลดไฟล์</button></div>
         </div>
-        <div class="table-scroll">
-          <table>
-            <thead>
-              <tr><th>ชื่อ</th><th>ไฟล์</th><th>ขนาด</th><th>ลิงก์ดาวน์โหลด</th><th>จัดการ</th></tr>
-            </thead>
-            <tbody>${rows}</tbody>
-          </table>
-        </div>
-      </section>
+      </div>
+      <div class="panel-card table-wrap">
+        <table>
+          <thead><tr><th>ชื่อเรียก</th><th>ชื่อไฟล์</th><th>ขนาด</th><th>ลิงก์ดาวน์โหลด</th><th>จัดการ</th></tr></thead>
+          <tbody>
+            ${state.files.map(f => {
+              const dlUrl = `${window.location.origin}/api/files/${f.id}/${encodeURIComponent(f.filename)}`;
+              return `
+                <tr>
+                  <td><strong>${escapeHtml(f.title)}</strong></td>
+                  <td class="mono">${escapeHtml(f.filename)}</td>
+                  <td>${formatBytes(f.size_bytes)}</td>
+                  <td>
+                    <button class="btn btn-sm" onclick="window.__copy('${escapeHtml(dlUrl)}', 'คัดลอกลิงก์ดาวน์โหลดแล้ว')">คัดลอกลิงก์</button>
+                    <a class="btn btn-sm" href="${escapeHtml(dlUrl)}" target="_blank">ดาวน์โหลด</a>
+                  </td>
+                  <td><button class="btn btn-danger btn-sm" data-del-file="${f.id}">ลบ</button></td>
+                </tr>
+              `;
+            }).join('') || '<tr><td colspan="5">ยังไม่มีไฟล์ที่ฝากไว้</td></tr>'}
+          </tbody>
+        </table>
+      </div>
     `;
   }
 
   function renderLicensesTab() {
-    const rows = state.licenses.length
-      ? state.licenses
-          .map((l) => {
-            const stHtml =
-              l.status === 'active'
-                ? '<span class="status-ok">ปกติ</span>'
-                : l.status === 'banned'
-                ? '<span class="status-banned">ถูกแบน</span>'
-                : '<span class="status-expired">หมดอายุ</span>';
-            return `
-            <tr>
-              <td><span class="key-badge" title="คลิกเพื่อคัดลอก" data-copy="${escapeHtml(l.license_key)}">${escapeHtml(l.license_key)}</span></td>
-              <td>${escapeHtml(l.app_name || '-')}</td>
-              <td>${escapeHtml(l.note || '-')}</td>
-              <td class="mono" style="max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(l.hwid || '-')}</td>
-              <td>${stHtml}</td>
-              <td>${formatThaiDate(l.expires_at)}</td>
-              <td>
-                <div class="action-grid-2x2">
-                  <button class="btn-dark" data-copy="${escapeHtml(l.license_key)}">คัดลอก</button>
-                  <button class="btn-dark" data-lic-action="reset_hwid" data-id="${l.id}">Reset HWID</button>
-                  <button class="btn-dark ${l.status === 'banned' ? '' : 'btn-dark--danger'}" data-lic-action="ban" data-id="${l.id}">${l.status === 'banned' ? 'ปลดแบน' : 'แบน'}</button>
-                  <button class="btn-dark btn-dark--danger" data-lic-action="delete" data-id="${l.id}">ลบ</button>
-                </div>
-              </td>
-            </tr>`;
-          })
-          .join('')
-      : `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:28px;">ไม่พบคีย์ไลเซนส์</td></tr>`;
-
+    const q = state.searchQuery.toLowerCase();
+    const filtered = state.licenses.filter(l => !q || l.license_key.toLowerCase().includes(q) || (l.note || '').toLowerCase().includes(q));
     return `
-      <section class="card">
-        <div class="section-header-row">
-          <div>
-            <div class="card-title">จัดการคีย์ไลเซนส์</div>
-            <div class="card-sub">ตรวจสอบ รีเซ็ต HWID แบน หรือลบคีย์ของคุณ</div>
-          </div>
-          <div style="display:flex;gap:8px;align-items:center;">
-            <input id="search-licenses" class="field-input" style="width:220px;" placeholder="ค้นหาคีย์ / HWID..." value="${escapeHtml(state.licSearch)}">
-            <button class="btn-dark" id="btn-refresh-licenses">รีเฟรช</button>
-          </div>
-        </div>
-        <div class="table-scroll">
-          <table>
-            <thead>
-              <tr><th>คีย์</th><th>แอป</th><th>หมายเหตุ</th><th>HWID</th><th>สถานะ</th><th>หมดอายุ</th><th>จัดการ</th></tr>
-            </thead>
-            <tbody>${rows}</tbody>
-          </table>
-        </div>
-      </section>
+      <div class="page-header">
+        <div><h1 class="page-title">จัดการคีย์ไลเซนส์</h1><p class="page-sub">ตรวจสอบ HWID, รีเซ็ตเครื่อง, แบน หรือลบคีย์</p></div>
+        <div class="field" style="width:260px"><input id="lic-search" value="${escapeHtml(state.searchQuery)}" placeholder="ค้นหาคีย์ หรือ หมายเหตุ..."></div>
+      </div>
+      <div class="panel-card table-wrap">
+        <table>
+          <thead><tr><th>License Key</th><th>หมายเหตุ</th><th>สถานะ</th><th>HWID</th><th>วันหมดอายุ</th><th>จัดการ</th></tr></thead>
+          <tbody>
+            ${filtered.map(l => `
+              <tr>
+                <td class="mono"><strong>${escapeHtml(l.license_key)}</strong> <button class="btn btn-sm" onclick="window.__copy('${escapeHtml(l.license_key)}')">คัดลอก</button></td>
+                <td>${escapeHtml(l.note || '—')}</td>
+                <td><span class="badge ${l.status === 'active' ? 'badge-ok' : (l.status === 'banned' ? 'badge-err' : 'badge-warn')}">${escapeHtml(l.status)}</span></td>
+                <td class="mono">${l.hwid ? escapeHtml(l.hwid.slice(0, 12)) + '...' : 'ยังไม่ผูก'}</td>
+                <td>${l.expires_at ? formatThaiDate(l.expires_at) : 'ถาวร'}</td>
+                <td style="display:flex;gap:6px;flex-wrap:wrap">
+                  <button class="btn btn-sm" data-lic-act="reset_hwid" data-id="${l.id}">รีเซ็ต HWID</button>
+                  <button class="btn btn-sm" data-lic-act="ban" data-id="${l.id}">${l.status === 'banned' ? 'ปลดแบน' : 'แบน'}</button>
+                  <button class="btn btn-danger btn-sm" data-lic-act="delete" data-id="${l.id}">ลบ</button>
+                </td>
+              </tr>
+            `).join('') || '<tr><td colspan="6">ไม่พบคีย์ไลเซนส์</td></tr>'}
+          </tbody>
+        </table>
+      </div>
     `;
   }
 
   function renderGeneratorTab() {
-    const appOpts = state.apps.map((a) => `<option value="${escapeHtml(a.app_id)}">${escapeHtml(a.name)}</option>`).join('');
     return `
-      <section class="card" style="max-width:720px;">
-        <div class="card-title">สร้างคีย์ไลเซนส์ใหม่</div>
-        <div class="card-sub">กำหนดแอป คำนำหน้า และระยะเวลาใช้งาน</div>
-        <form id="generate-keys-form" style="margin-top:18px;display:flex;flex-direction:column;gap:14px;">
-          <div class="grid-2">
-            <div>
-              <label class="field-label">เลือกแอปพลิเคชัน</label>
-              <select id="gen-app" class="field-select">${appOpts}</select>
-            </div>
-            <div>
-              <label class="field-label">คำนำหน้าคีย์</label>
-              <input id="gen-prefix" class="field-input mono" value="KEY-" required>
-            </div>
-            <div>
-              <label class="field-label">ระยะเวลาใช้งาน</label>
-              <select id="gen-days" class="field-select">
-                <option value="1">1 วัน</option>
-                <option value="7">7 วัน</option>
-                <option value="30" selected>30 วัน</option>
-                <option value="90">90 วัน</option>
-                <option value="365">365 วัน</option>
-                <option value="0">ตลอดชีพ</option>
-              </select>
-            </div>
-            <div>
-              <label class="field-label">จำนวนคีย์</label>
-              <input id="gen-count" type="number" class="field-input" min="1" max="100" value="1" required>
-            </div>
-          </div>
-          <div>
-            <label class="field-label">หมายเหตุ</label>
-            <input id="gen-note" class="field-input" placeholder="เช่น ลูกค้า VIP">
-          </div>
-          <button type="submit" class="btn-white" style="width:100%;">สร้างคีย์ไลเซนส์ทันที</button>
-        </form>
-      </section>
+      <div class="page-header"><div><h1 class="page-title">สร้างคีย์ไลเซนส์ใหม่</h1><p class="page-sub">สร้างคีย์เดี่ยวหรือสร้างจำนวนมากพร้อมกัน</p></div></div>
+      <div class="panel-card" style="max-width:680px">
+        <div class="form-grid">
+          <div class="field"><label>แอปพลิเคชัน</label><select id="gen-app">${state.apps.map(a => `<option value="${escapeHtml(a.app_id)}">${escapeHtml(a.name)}</option>`).join('')}</select></div>
+          <div class="field"><label>คำนำหน้าคีย์ (Prefix)</label><input id="gen-prefix" value="2002-"></div>
+          <div class="field"><label>จำนวนวัน (0 = ถาวร)</label><input id="gen-days" type="number" min="0" value="30"></div>
+          <div class="field"><label>จำนวนคีย์ที่สร้าง</label><input id="gen-count" type="number" min="1" max="100" value="1"></div>
+        </div>
+        <div class="field" style="margin-top:12px"><label>หมายเหตุ (ชื่อลูกค้า)</label><input id="gen-note" placeholder="เช่น ลูกค้า VIP"></div>
+        <button class="btn btn-primary" id="btn-gen-keys" style="margin-top:14px;width:100%">สร้างคีย์ไลเซนส์</button>
+      </div>
     `;
   }
 
-  function renderVarModal() {
-    const m = state.varModal;
-    const appOpts = state.apps
-      .map((a) => `<option value="${escapeHtml(a.app_id)}" ${m.app_id === a.app_id ? 'selected' : ''}>${escapeHtml(a.name)}</option>`)
-      .join('');
+  function renderLogsTab() {
+    const f = state.logFilter.toLowerCase();
+    const filtered = state.logs.filter(l => !f || l.event.toLowerCase().includes(f) || l.ip.toLowerCase().includes(f) || (l.detail || '').toLowerCase().includes(f));
     return `
-      <div class="modal-backdrop">
-        <div class="modal-panel">
-          <div style="font-size:17px;font-weight:700;">${m.mode === 'edit' ? 'แก้ไข Global Variable' : 'สร้าง Global Variable'}</div>
-          <div class="card-sub" style="margin-bottom:16px;">กรอกข้อมูลหรือเลือกไฟล์เพื่อฝากค่าให้แอปดึงไปใช้</div>
-          <form id="var-modal-form" style="display:flex;flex-direction:column;gap:14px;">
-            <div class="grid-2">
-              <div>
-                <label class="field-label">แอปพลิเคชัน</label>
-                <select id="vm-app" class="field-select">${appOpts}</select>
-              </div>
-              <div>
-                <label class="field-label">ชื่อตัวแปร</label>
-                <input id="vm-name" class="field-input mono" placeholder="เช่น PULSE_CONFIG" value="${escapeHtml(m.var_name)}" required>
-              </div>
-            </div>
-            <div>
-              <label class="field-label">นำเข้าจากไฟล์ (ไม่บังคับ)</label>
-              <label class="file-dropzone">
-                <span class="plus-box">+</span>
-                <span>เลือกไฟล์ (.txt, .json, .reg, .bat, .lua ฯลฯ)</span>
-                <input type="file" id="vm-import-file" class="hidden" accept=".txt,.json,.reg,.bat,.lua,.ini,.cfg,.yaml,.xml">
-              </label>
-            </div>
-            <div>
-              <label class="field-label">ข้อมูล / Value</label>
-              <textarea id="vm-value" class="field-textarea" placeholder="พิมพ์ข้อมูลหรือวางสคริปต์ที่ต้องการฝาก..." required>${escapeHtml(m.var_value)}</textarea>
-            </div>
-            <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:4px;">
-              <button type="button" class="btn-dark" id="vm-cancel">ยกเลิก</button>
-              <button type="submit" class="btn-white">บันทึกตัวแปร</button>
-            </div>
-          </form>
+      <div class="page-header">
+        <div><h1 class="page-title">Logs &amp; ป้องกัน IP (ทุกกิจกรรมบนเว็บ)</h1><p class="page-sub">บันทึกการล็อกอิน, การเจาะไฟล์, การสร้าง/ใช้คีย์, ดาวน์โหลดไฟล์ และ IP Blacklist</p></div>
+        <div class="field" style="width:260px"><input id="log-filter" value="${escapeHtml(state.logFilter)}" placeholder="กรองตาม Event / IP / รายละเอียด..."></div>
+      </div>
+      <div class="panel-card">
+        <h3>IP ที่ถูกแบน (${state.bans.length})</h3>
+        <div class="form-grid" style="margin-bottom:12px">
+          <div class="field"><label>IP Address ที่ต้องการแบน</label><input id="ban-ip-input" placeholder="เช่น 1.2.3.4"></div>
+          <div class="field"><label>เหตุผล</label><input id="ban-ip-reason" value="Suspicious activity"></div>
+          <div class="field" style="display:flex;align-items:flex-end"><button class="btn btn-danger" id="btn-ban-ip" style="width:100%">แบน IP นี้</button></div>
         </div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px">
+          ${state.bans.map(b => `<span class="badge badge-err">${escapeHtml(b.ip)} (${escapeHtml(b.reason)}) <button style="background:none;border:none;color:#fff;cursor:pointer;margin-left:4px" data-unban-ip="${escapeHtml(b.ip)}">✕</button></span>`).join('') || '<span class="page-sub">ยังไม่มี IP ที่ถูกแบน</span>'}
+        </div>
+      </div>
+      <div class="panel-card table-wrap">
+        <table>
+          <thead><tr><th>เวลา</th><th>เหตุการณ์ (Event)</th><th>IP Address</th><th>รายละเอียด</th><th>จัดการ</th></tr></thead>
+          <tbody>
+            ${filtered.map(l => `
+              <tr>
+                <td>${formatThaiDate(l.created_at)}</td>
+                <td><span class="badge ${l.event.includes('FAIL') || l.event.includes('BLOCK') || l.event.includes('MISMATCH') || l.event.includes('LOCKOUT') ? 'badge-err' : 'badge-ok'}">${escapeHtml(l.event)}</span></td>
+                <td class="mono">${escapeHtml(l.ip)}</td>
+                <td class="mono">${escapeHtml(l.detail || '—')}</td>
+                <td><button class="btn btn-danger btn-sm" data-quick-ban="${escapeHtml(l.ip)}">แบน IP</button></td>
+              </tr>
+            `).join('') || '<tr><td colspan="5">ยังไม่มีบันทึก</td></tr>'}
+          </tbody>
+        </table>
       </div>
     `;
   }
 
   function bindEvents() {
+    window.__copy = copyText;
+    vaultMount.querySelectorAll('[data-tab]').forEach(btn => {
+      btn.addEventListener('click', () => { state.activeTab = btn.getAttribute('data-tab'); renderVault(); });
+    });
     document.getElementById('btn-logout')?.addEventListener('click', () => logout(true));
+    document.getElementById('btn-refresh')?.addEventListener('click', async () => { await loadAllData(); renderVault(); showToast('อัปเดตข้อมูลล่าสุดแล้ว', 'success'); });
 
-    vaultMount.querySelectorAll('[data-tab]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        state.activeTab = btn.getAttribute('data-tab');
-        renderVault();
-      });
+    document.getElementById('btn-create-app')?.addEventListener('click', async () => {
+      await apiFetch('/api/admin/apps', { method: 'POST', body: JSON.stringify({ action: 'create', name: document.getElementById('new-app-name').value, version: document.getElementById('new-app-ver').value }) });
+      await loadAllData(); renderVault(); showToast('สร้างแอปสำเร็จ', 'success');
     });
+    vaultMount.querySelectorAll('[data-del-app]').forEach(b => b.addEventListener('click', async () => {
+      await apiFetch('/api/admin/apps', { method: 'POST', body: JSON.stringify({ action: 'delete', id: b.dataset.delApp }) });
+      await loadAllData(); renderVault();
+    }));
 
-    vaultMount.querySelectorAll('[data-copy]').forEach((el) => {
-      el.addEventListener('click', () => copyText(el.getAttribute('data-copy')));
+    document.getElementById('btn-save-var')?.addEventListener('click', async () => {
+      await apiFetch('/api/admin/variables', { method: 'POST', body: JSON.stringify({ action: 'save', app_id: document.getElementById('var-app').value, var_name: document.getElementById('var-name').value, var_value: document.getElementById('var-value').value }) });
+      await loadAllData(); renderVault(); showToast('บันทึก Global Variable แล้ว', 'success');
     });
+    vaultMount.querySelectorAll('[data-del-var]').forEach(b => b.addEventListener('click', async () => {
+      await apiFetch('/api/admin/variables', { method: 'POST', body: JSON.stringify({ action: 'delete', id: b.dataset.delVar }) });
+      await loadAllData(); renderVault();
+    }));
 
-    // Apps tab
-    document.getElementById('create-app-form')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const name = document.getElementById('new-app-name').value.trim();
-      const version = document.getElementById('new-app-ver').value.trim();
-      const { ok, data } = await apiFetch('/api/admin/apps', { method: 'POST', body: { action: 'create', name, version } });
-      if (!ok) return showToast(data.message || 'สร้างแอปไม่สำเร็จ', 'error');
-      showToast('สร้างแอปพลิเคชันเรียบร้อย', 'success');
-      await loadAllData();
-      renderVault();
-    });
-
-    document.getElementById('btn-refresh-apps')?.addEventListener('click', async () => {
-      await loadAllData();
-      renderVault();
-    });
-
-    vaultMount.querySelectorAll('[data-toggle-secret]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const id = btn.getAttribute('data-toggle-secret');
-        state.revealedSecrets[id] = !state.revealedSecrets[id];
-        renderVault();
-      });
-    });
-
-    vaultMount.querySelectorAll('[data-copy-all-app]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const id = Number(btn.getAttribute('data-copy-all-app'));
-        const app = state.apps.find((x) => x.id === id);
-        if (!app) return;
-        const info = `Name: ${app.name}\nOwnerID: ${app.owner_id}\nAppID: ${app.app_id}\nSecret: ${app.app_secret}\nVersion: ${app.version}\nAPI: ${window.location.origin}/api/1.2`;
-        copyText(info, 'คัดลอกข้อมูลแอปทั้งหมดแล้ว');
-      });
-    });
-
-    vaultMount.querySelectorAll('[data-toggle-strict]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        await apiFetch('/api/admin/apps', { method: 'POST', body: { action: 'toggle_strict', id: Number(btn.getAttribute('data-toggle-strict')) } });
-        await loadAllData();
-        renderVault();
-      });
-    });
-
-    vaultMount.querySelectorAll('[data-del-app]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        await apiFetch('/api/admin/apps', { method: 'POST', body: { action: 'delete', id: Number(btn.getAttribute('data-del-app')) } });
-        showToast('ลบแอปแล้ว');
-        await loadAllData();
-        renderVault();
-      });
-    });
-
-    // Global Variables tab
-    document.getElementById('btn-open-var-modal')?.addEventListener('click', () => {
-      state.varModal = { mode: 'create', app_id: state.apps[0]?.app_id || '', var_name: '', var_value: '' };
-      renderVault();
-    });
-
-    vaultMount.querySelectorAll('[data-edit-var]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const id = Number(btn.getAttribute('data-edit-var'));
-        const v = state.variables.find((x) => x.id === id);
-        if (!v) return;
-        state.varModal = { mode: 'edit', id: v.id, app_id: v.app_id, var_name: v.var_name, var_value: v.var_value };
-        renderVault();
-      });
-    });
-
-    vaultMount.querySelectorAll('[data-del-var]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        await apiFetch('/api/admin/variables', { method: 'POST', body: { action: 'delete', id: Number(btn.getAttribute('data-del-var')) } });
-        showToast('ลบตัวแปรแล้ว');
-        await loadAllData();
-        renderVault();
-      });
-    });
-
-    const searchVars = document.getElementById('search-vars');
-    if (searchVars) {
-      searchVars.addEventListener('input', async (e) => {
-        state.varSearch = e.target.value;
-        await loadAllData();
-        renderVault();
-        const el = document.getElementById('search-vars');
-        if (el) {
-          el.focus();
-          el.setSelectionRange(el.value.length, el.value.length);
-        }
-      });
-    }
-    document.getElementById('btn-refresh-vars')?.addEventListener('click', async () => {
-      await loadAllData();
-      renderVault();
-    });
-
-    // Var modal events
-    document.getElementById('vm-cancel')?.addEventListener('click', () => {
-      state.varModal = null;
-      renderVault();
-    });
-
-    document.getElementById('vm-import-file')?.addEventListener('change', async (e) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-      const text = await file.text();
-      document.getElementById('vm-value').value = text;
-      showToast(`นำเข้าเนื้อหาจาก ${file.name} แล้ว`, 'success');
-    });
-
-    document.getElementById('var-modal-form')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const app_id = document.getElementById('vm-app').value;
-      const var_name = document.getElementById('vm-name').value.trim();
-      const var_value = document.getElementById('vm-value').value;
-      const { ok, data } = await apiFetch('/api/admin/variables', {
-        method: 'POST',
-        body: { action: 'save', id: state.varModal?.id, app_id, var_name, var_value },
-      });
-      if (!ok) return showToast(data.message || 'บันทึกไม่สำเร็จ', 'error');
-      state.varModal = null;
-      showToast('บันทึกตัวแปรเรียบร้อย', 'success');
-      await loadAllData();
-      renderVault();
-    });
-
-    // Downloads tab
-    document.getElementById('up-file-input')?.addEventListener('change', (e) => {
-      state.pendingUploadFile = e.target.files?.[0] || null;
-      const lbl = document.getElementById('up-file-label');
-      if (lbl && state.pendingUploadFile) lbl.textContent = state.pendingUploadFile.name;
-    });
-
-    document.getElementById('upload-file-form')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      if (!state.pendingUploadFile) return showToast('กรุณาเลือกไฟล์ก่อนอัปโหลด', 'error');
-      const title = document.getElementById('up-title').value.trim();
-      const file = state.pendingUploadFile;
-      const buf = await file.arrayBuffer();
+    document.getElementById('btn-upload-file')?.addEventListener('click', async () => {
+      const f = document.getElementById('up-file').files?.[0];
+      if (!f) return showToast('กรุณาเลือกไฟล์ก่อน', 'error');
+      const title = document.getElementById('up-title').value.trim() || f.name;
+      const buf = await f.arrayBuffer();
       const res = await fetch('/api/admin/files/upload', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${state.token}`,
           'X-File-Title': encodeURIComponent(title),
-          'X-File-Name': encodeURIComponent(file.name),
+          'X-File-Name': encodeURIComponent(f.name),
         },
         body: buf,
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.ok) return showToast(data.message || 'อัปโหลดไม่สำเร็จ', 'error');
-      state.pendingUploadFile = null;
-      showToast('อัปโหลดไฟล์สำเร็จ', 'success');
-      await loadAllData();
-      renderVault();
+      if (!res.ok) return showToast('อัปโหลดไฟล์ไม่สำเร็จ', 'error');
+      await loadAllData(); renderVault(); showToast('อัปโหลดไฟล์สำเร็จ!', 'success');
+    });
+    vaultMount.querySelectorAll('[data-del-file]').forEach(b => b.addEventListener('click', async () => {
+      await apiFetch('/api/admin/files/delete', { method: 'POST', body: JSON.stringify({ id: b.dataset.delFile }) });
+      await loadAllData(); renderVault();
+    }));
+
+    document.getElementById('lic-search')?.addEventListener('input', (e) => { state.searchQuery = e.target.value; renderVault(); document.getElementById('lic-search').focus(); });
+    vaultMount.querySelectorAll('[data-lic-act]').forEach(b => b.addEventListener('click', async () => {
+      await apiFetch('/api/admin/licenses/action', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, action: b.dataset.licAct }) });
+      await loadAllData(); renderVault();
+    }));
+
+    document.getElementById('btn-gen-keys')?.addEventListener('click', async () => {
+      const res = await apiFetch('/api/admin/licenses/generate', { method: 'POST', body: JSON.stringify({ app_id: document.getElementById('gen-app').value, prefix: document.getElementById('gen-prefix').value, days: Number(document.getElementById('gen-days').value), count: Number(document.getElementById('gen-count').value), note: document.getElementById('gen-note').value }) });
+      await loadAllData(); state.activeTab = 'licenses'; renderVault(); showToast(`สร้าง ${res.keys.length} คีย์สำเร็จ!`, 'success');
     });
 
-    document.getElementById('btn-refresh-files')?.addEventListener('click', async () => {
-      await loadAllData();
-      renderVault();
+    document.getElementById('log-filter')?.addEventListener('input', (e) => { state.logFilter = e.target.value; renderVault(); document.getElementById('log-filter').focus(); });
+    document.getElementById('btn-ban-ip')?.addEventListener('click', async () => {
+      await apiFetch('/api/admin/ip-ban', { method: 'POST', body: JSON.stringify({ ip: document.getElementById('ban-ip-input').value, reason: document.getElementById('ban-ip-reason').value }) });
+      await loadAllData(); renderVault(); showToast('แบน IP เรียบร้อย', 'success');
     });
-
-    vaultMount.querySelectorAll('[data-del-file]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        await apiFetch('/api/admin/files/delete', { method: 'POST', body: { id: Number(btn.getAttribute('data-del-file')) } });
-        showToast('ลบไฟล์แล้ว');
-        await loadAllData();
-        renderVault();
-      });
-    });
-
-    // Licenses tab
-    const searchLic = document.getElementById('search-licenses');
-    if (searchLic) {
-      searchLic.addEventListener('input', async (e) => {
-        state.licSearch = e.target.value;
-        await loadAllData();
-        renderVault();
-        const el = document.getElementById('search-licenses');
-        if (el) {
-          el.focus();
-          el.setSelectionRange(el.value.length, el.value.length);
-        }
-      });
-    }
-
-    document.getElementById('btn-refresh-licenses')?.addEventListener('click', async () => {
-      await loadAllData();
-      renderVault();
-    });
-
-    vaultMount.querySelectorAll('[data-lic-action]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const id = Number(btn.getAttribute('data-id'));
-        const action = btn.getAttribute('data-lic-action');
-        await apiFetch('/api/admin/licenses/action', { method: 'POST', body: { id, action } });
-        showToast('อัปเดตคีย์เรียบร้อย', 'success');
-        await loadAllData();
-        renderVault();
-      });
-    });
-
-    // Generator tab
-    document.getElementById('generate-keys-form')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const app_id = document.getElementById('gen-app').value;
-      const prefix = document.getElementById('gen-prefix').value.trim();
-      const days = Number(document.getElementById('gen-days').value);
-      const count = Number(document.getElementById('gen-count').value);
-      const note = document.getElementById('gen-note').value.trim();
-      const { ok, data } = await apiFetch('/api/admin/licenses/generate', {
-        method: 'POST',
-        body: { app_id, prefix, days, count, note },
-      });
-      if (!ok) return showToast(data.message || 'สร้างคีย์ไม่สำเร็จ', 'error');
-      await copyText(data.keys.join('\n'), `สร้างคีย์ ${data.keys.length} รายการและคัดลอกแล้ว`);
-      state.activeTab = 'tab-licenses';
-      await loadAllData();
-      renderVault();
-    });
+    vaultMount.querySelectorAll('[data-quick-ban]').forEach(b => b.addEventListener('click', async () => {
+      await apiFetch('/api/admin/ip-ban', { method: 'POST', body: JSON.stringify({ ip: b.dataset.quickBan, reason: 'Blocked from logs' }) });
+      await loadAllData(); renderVault(); showToast(`แบน IP ${b.dataset.quickBan} แล้ว`, 'success');
+    }));
+    vaultMount.querySelectorAll('[data-unban-ip]').forEach(b => b.addEventListener('click', async () => {
+      await apiFetch('/api/admin/ip-unban', { method: 'POST', body: JSON.stringify({ ip: b.dataset.unbanIp }) });
+      await loadAllData(); renderVault(); showToast('ปลดแบน IP แล้ว', 'success');
+    }));
   }
 
-  (async () => {
-    if (state.token) {
-      const { ok, data } = await apiFetch('/api/auth/session');
-      if (ok) {
-        state.username = data.username;
-        state.role = data.role || 'Owner';
-        await enterVault();
-        return;
-      }
-      localStorage.removeItem(TOKEN_KEY);
-      state.token = '';
+  togglePwBtn?.addEventListener('click', () => {
+    const isPw = passwordInput.type === 'password';
+    passwordInput.type = isPw ? 'text' : 'password';
+    eyeOpen.classList.toggle('hidden', isPw);
+    eyeClosed.classList.toggle('hidden', !isPw);
+  });
+
+  passwordInput?.addEventListener('input', () => {
+    const litCount = Math.min(8, Math.ceil(passwordInput.value.length / 2));
+    pwMeterSpans.forEach((s, idx) => s.classList.toggle('lit', idx < litCount));
+  });
+
+  loginForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    loginFeedback.textContent = '';
+    try {
+      const res = await apiFetch('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ username: usernameInput.value.trim(), password: passwordInput.value }),
+      });
+      state.token = res.token;
+      localStorage.setItem(TOKEN_KEY, res.token);
+      await enterVault();
+    } catch (err) {
+      loginFeedback.textContent = err.message;
+      showToast(err.message, 'error');
     }
-  })();
+  });
+
+  if (state.token) enterVault();
 })();
