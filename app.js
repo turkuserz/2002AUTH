@@ -573,15 +573,17 @@
       }
     });
 
-    document.getElementById('btn-refresh-apps')?.addEventListener('click', async () => { await loadAllData(); renderVault(); showToast('รีเฟรชรายการแอปแล้ว', 'success'); });
+    document.getElementById('btn-refresh-apps')?.addEventListener('click', async () => { await loadAllData(); switchVaultTab(state.activeTab); showToast('รีเฟรชรายการแอปแล้ว', 'success'); });
     document.getElementById('btn-create-app')?.addEventListener('click', async () => {
-      await apiFetch('/api/admin/apps', { method: 'POST', body: JSON.stringify({ action: 'create', name: document.getElementById('new-app-name').value, version: document.getElementById('new-app-ver').value }) });
-      await loadAllData(); renderVault(); showToast('สร้างแอปสำเร็จ', 'success');
+      try {
+        await apiFetch('/api/admin/apps', { method: 'POST', body: JSON.stringify({ action: 'create', name: document.getElementById('new-app-name').value, version: document.getElementById('new-app-ver').value }) });
+        await loadAllData(); switchVaultTab(state.activeTab); showToast('สร้างแอปสำเร็จ', 'success');
+      } catch (err) { showToast(err.message, 'error'); }
     });
-    vaultMount.querySelectorAll('[data-toggle-secret]').forEach(b => b.addEventListener('click', () => {
+    mc.querySelectorAll('[data-toggle-secret]').forEach(b => b.addEventListener('click', () => {
       const id = b.dataset.toggleSecret;
       state.revealedSecrets[id] = !state.revealedSecrets[id];
-      renderVault();
+      switchVaultTab(state.activeTab);
     }));
     vaultMount.querySelectorAll('[data-copy-all-app]').forEach(b => b.addEventListener('click', () => {
       const a = state.apps.find(x => String(x.id) === String(b.dataset.copyAllApp));
@@ -589,22 +591,24 @@
       const txt = `name = "${a.name}"\nownerid = "${a.owner_id}"\nsecret = "${a.app_secret}"\nversion = "${a.version}"\nurl = "${window.location.origin}/api/1.2"`;
       copyText(txt, 'คัดลอกข้อมูลแอปทั้งหมดแล้ว');
     }));
-    vaultMount.querySelectorAll('[data-toggle-strict]').forEach(b => b.addEventListener('click', async () => {
+    mc.querySelectorAll('[data-toggle-strict]').forEach(b => b.addEventListener('click', async () => {
       await apiFetch('/api/admin/apps', { method: 'POST', body: JSON.stringify({ action: 'toggle_strict', id: b.dataset.toggleStrict }) });
-      await loadAllData(); renderVault(); showToast('สลับโหมดความปลอดภัยแล้ว', 'success');
+      await loadAllData(); switchVaultTab(state.activeTab); showToast('สลับโหมดความปลอดภัยแล้ว', 'success');
     }));
-    vaultMount.querySelectorAll('[data-del-app]').forEach(b => b.addEventListener('click', async () => {
+    mc.querySelectorAll('[data-del-app]').forEach(b => b.addEventListener('click', async () => {
       await apiFetch('/api/admin/apps', { method: 'POST', body: JSON.stringify({ action: 'delete', id: b.dataset.delApp }) });
-      await loadAllData(); renderVault();
+      await loadAllData(); switchVaultTab(state.activeTab);
     }));
 
     document.getElementById('btn-save-var')?.addEventListener('click', async () => {
-      await apiFetch('/api/admin/variables', { method: 'POST', body: JSON.stringify({ action: 'save', app_id: document.getElementById('var-app').value, var_name: document.getElementById('var-name').value, var_value: document.getElementById('var-value').value }) });
-      await loadAllData(); renderVault(); showToast('บันทึก Global Variable แล้ว', 'success');
+      try {
+        await apiFetch('/api/admin/variables', { method: 'POST', body: JSON.stringify({ action: 'save', app_id: document.getElementById('var-app').value, var_name: document.getElementById('var-name').value, var_value: document.getElementById('var-value').value }) });
+        await loadAllData(); switchVaultTab(state.activeTab); showToast('บันทึก Global Variable แล้ว', 'success');
+      } catch (err) { showToast(err.message, 'error'); }
     });
-    vaultMount.querySelectorAll('[data-del-var]').forEach(b => b.addEventListener('click', async () => {
+    mc.querySelectorAll('[data-del-var]').forEach(b => b.addEventListener('click', async () => {
       await apiFetch('/api/admin/variables', { method: 'POST', body: JSON.stringify({ action: 'delete', id: b.dataset.delVar }) });
-      await loadAllData(); renderVault();
+      await loadAllData(); switchVaultTab(state.activeTab);
     }));
 
     document.getElementById('btn-upload-file')?.addEventListener('click', async () => {
@@ -622,11 +626,11 @@
         body: buf,
       });
       if (!res.ok) return showToast('อัปโหลดไฟล์ไม่สำเร็จ', 'error');
-      await loadAllData(); renderVault(); showToast('อัปโหลดไฟล์สำเร็จ!', 'success');
+      await loadAllData(); switchVaultTab(state.activeTab); showToast('อัปโหลดไฟล์สำเร็จ!', 'success');
     });
-    vaultMount.querySelectorAll('[data-del-file]').forEach(b => b.addEventListener('click', async () => {
+    mc.querySelectorAll('[data-del-file]').forEach(b => b.addEventListener('click', async () => {
       await apiFetch('/api/admin/files/delete', { method: 'POST', body: JSON.stringify({ id: b.dataset.delFile }) });
-      await loadAllData(); renderVault();
+      await loadAllData(); switchVaultTab(state.activeTab);
     }));
 
     const refreshLicTable = () => {

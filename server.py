@@ -5,6 +5,7 @@ import hmac
 import json
 import mimetypes
 import os
+import queue
 import re
 import secrets
 import sqlite3
@@ -28,6 +29,8 @@ if DATABASE_URL.startswith("postgres://"):
 if DATABASE_URL:
     import psycopg
     from psycopg.rows import dict_row
+
+PG_POOL: queue.Queue = queue.Queue(maxsize=8)
 
 DEFAULT_ADMIN_USER = os.environ.get("STARTAUTH_ADMIN_USER", "admin")
 DEFAULT_ADMIN_PASS = os.environ.get("STARTAUTH_ADMIN_PASS", "startauth123")
@@ -125,18 +128,44 @@ class _PgConn:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
+        keep = False
         try:
             if exc_type is None:
                 self._conn.commit()
+                keep = not self._conn.closed
             else:
                 self._conn.rollback()
-        finally:
+        except Exception:
+            keep = False
+        if keep:
+            try:
+                PG_POOL.put_nowait(self._conn)
+                return
+            except queue.Full:
+                pass
+        try:
             self._conn.close()
+        except Exception:
+            pass
 
 
 def get_db():
     if DATABASE_URL:
-        conn = psycopg.connect(DATABASE_URL, row_factory=dict_row)
+        while True:
+            try:
+                conn = PG_POOL.get_nowait()
+                if not conn.closed:
+                    try:
+                        conn.execute("SELECT 1")
+                        return _PgConn(conn)
+                    except Exception:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+            except queue.Empty:
+                break
+        conn = psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=10)
         return _PgConn(conn)
     conn = sqlite3.connect(DB_PATH, timeout=15.0)
     conn.row_factory = sqlite3.Row
@@ -890,7 +919,7 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                 if req_type == "init":
                     new_sid = secrets.token_hex(16)
                     CLIENT_SESSIONS[new_sid] = {"app_id": app["app_id"], "enckey": enckey, "secret": app["app_secret"]}
-                    log_security_event(ip, "CLIENT_INIT", f"app={app['name']}")
+                    log_security_event(ip, "CLIENT_INIT", f"app={app['name']}", conn=conn)
                     num_keys = conn.execute("SELECT COUNT(*) AS c FROM licenses WHERE app_id = ?", (app["app_id"],)).fetchone()["c"]
                     return send_signed(
                         HTTPStatus.OK,
@@ -917,10 +946,10 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                     hwid = str(body.get("hwid", "")).strip()
                     lic = conn.execute("SELECT * FROM licenses WHERE license_key = ? AND app_id = ?", (key_str, app["app_id"])).fetchone()
                     if not lic:
-                        log_security_event(ip, "CLIENT_LOGIN_FAIL", f"key={key_str} reason=invalid")
+                        log_security_event(ip, "CLIENT_LOGIN_FAIL", f"key={key_str} reason=invalid", conn=conn)
                         return send_signed(HTTPStatus.NOT_FOUND, {"success": False, "message": "Invalid license key"}, app["app_secret"], active_enc)
                     if lic["status"] == "banned":
-                        log_security_event(ip, "CLIENT_LOGIN_FAIL", f"key={key_str} reason=banned")
+                        log_security_event(ip, "CLIENT_LOGIN_FAIL", f"key={key_str} reason=banned", conn=conn)
                         return send_signed(HTTPStatus.FORBIDDEN, {"success": False, "message": "License key is banned"}, app["app_secret"], active_enc)
                     if lic["expires_at"] and lic["expires_at"] < iso_now():
                         conn.execute("UPDATE licenses SET status = 'expired' WHERE id = ?", (lic["id"],))
@@ -936,9 +965,9 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                                 (hwid, ip, exp, lic["id"]),
                             )
                     elif lic["hwid"] != hwid and hwid:
-                        log_security_event(ip, "CLIENT_HWID_MISMATCH", f"key={key_str}")
+                        log_security_event(ip, "CLIENT_HWID_MISMATCH", f"key={key_str}", conn=conn)
                         return send_signed(HTTPStatus.FORBIDDEN, {"success": False, "message": "HWID mismatch"}, app["app_secret"], active_enc)
-                    log_security_event(ip, "CLIENT_LOGIN_OK", f"key={key_str}")
+                    log_security_event(ip, "CLIENT_LOGIN_OK", f"key={key_str}", conn=conn)
 
                     vars_map = {
                         r["var_name"]: r["var_value"]
@@ -1056,7 +1085,7 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                         "INSERT INTO apps (name, owner_id, app_id, app_secret, version, security_mode, status, created_at) VALUES (?, ?, ?, ?, ?, 'compat', 'active', ?)",
                         (name, secrets.token_hex(12), secrets.token_hex(12), secrets.token_hex(32), version, iso_now()),
                     )
-                    log_security_event(ip, "APP_CREATE", f"name={name}")
+                    log_security_event(ip, "APP_CREATE", f"name={name}", conn=conn)
                 elif action == "toggle_strict":
                     aid = int(body.get("id", 0))
                     row = conn.execute("SELECT security_mode FROM apps WHERE id = ?", (aid,)).fetchone()
@@ -1088,11 +1117,11 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                             "INSERT OR REPLACE INTO global_vars (app_id, var_name, var_value, updated_at) VALUES (?, ?, ?, ?)",
                             (app_id, var_name, var_value, iso_now()),
                         )
-                    log_security_event(ip, "VAR_SAVE", f"var={var_name}")
+                    log_security_event(ip, "VAR_SAVE", f"var={var_name}", conn=conn)
                 elif action == "delete":
                     vid = int(body.get("id", 0))
                     conn.execute("DELETE FROM global_vars WHERE id = ?", (vid,))
-                    log_security_event(ip, "VAR_DELETE", f"id={vid}")
+                    log_security_event(ip, "VAR_DELETE", f"id={vid}", conn=conn)
             return self._send_json(HTTPStatus.OK, {"ok": True})
 
         if path == "/api/admin/files/delete":
@@ -1104,7 +1133,7 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                     if fpath.exists():
                         fpath.unlink()
                     conn.execute("DELETE FROM hosted_files WHERE id = ?", (fid,))
-                    log_security_event(ip, "FILE_DELETE", f"id={fid}")
+                    log_security_event(ip, "FILE_DELETE", f"id={fid}", conn=conn)
             return self._send_json(HTTPStatus.OK, {"ok": True})
 
         if path == "/api/admin/licenses/generate":
