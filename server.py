@@ -1,9 +1,11 @@
+import base64
 import gzip
 import hashlib
 import hmac
 import json
 import mimetypes
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -19,6 +21,13 @@ DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 UPLOADS_DIR = Path(os.environ.get("UPLOADS_DIR", str(DB_PATH.parent / "uploads")))
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 PORT = int(os.environ.get("PORT", "8765"))
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = "postgresql://" + DATABASE_URL[len("postgres://"):]
+
+if DATABASE_URL:
+    import psycopg
+    from psycopg.rows import dict_row
 
 DEFAULT_ADMIN_USER = os.environ.get("STARTAUTH_ADMIN_USER", "admin")
 DEFAULT_ADMIN_PASS = os.environ.get("STARTAUTH_ADMIN_PASS", "startauth123")
@@ -82,13 +91,164 @@ def verify_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(candidate, expected)
 
 
-def get_db() -> sqlite3.Connection:
+_PG_CONFLICT_MAP = {
+    "admin_sessions": ("token_hash", ["username", "role", "ip", "expires_at"]),
+    "ip_blacklist": ("ip", ["reason", "created_at"]),
+    "global_vars": ("app_id, var_name", ["var_value", "updated_at"]),
+    "apps": ("app_id", ["name", "owner_id", "app_secret", "version", "security_mode", "status"]),
+    "licenses": ("license_key", ["app_id", "note", "duration_days", "status", "hwid", "last_ip", "expires_at"]),
+}
+
+
+def _translate_sql_pg(sql: str) -> str:
+    s = sql.strip().replace("?", "%s")
+    m = re.match(r"^INSERT\s+OR\s+REPLACE\s+INTO\s+(\w+)\s*\(([^)]+)\)\s*VALUES\s*\(([^)]+)\)", s, flags=re.IGNORECASE)
+    if m:
+        tbl = m.group(1).lower()
+        cols = m.group(2)
+        vals = m.group(3)
+        if tbl in _PG_CONFLICT_MAP:
+            conflict_target, upd_cols = _PG_CONFLICT_MAP[tbl]
+            upd_sql = ", ".join(f"{c}=excluded.{c}" for c in upd_cols)
+            return f"INSERT INTO {tbl} ({cols}) VALUES ({vals}) ON CONFLICT ({conflict_target}) DO UPDATE SET {upd_sql}"
+    return s
+
+
+class _PgConn:
+    def __init__(self, conn) -> None:
+        self._conn = conn
+
+    def execute(self, sql: str, params=()):
+        return self._conn.execute(_translate_sql_pg(sql), tuple(params))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        try:
+            if exc_type is None:
+                self._conn.commit()
+            else:
+                self._conn.rollback()
+        finally:
+            self._conn.close()
+
+
+def get_db():
+    if DATABASE_URL:
+        conn = psycopg.connect(DATABASE_URL, row_factory=dict_row)
+        return _PgConn(conn)
     conn = sqlite3.connect(DB_PATH, timeout=15.0)
     conn.row_factory = sqlite3.Row
     return conn
 
 
 def init_db() -> None:
+    if DATABASE_URL:
+        with get_db() as conn:
+            stmts = [
+                """CREATE TABLE IF NOT EXISTS admins (
+                    id SERIAL PRIMARY KEY,
+                    username TEXT UNIQUE NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'Owner',
+                    created_at TEXT NOT NULL
+                )""",
+                """CREATE TABLE IF NOT EXISTS apps (
+                    id SERIAL PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    owner_id TEXT NOT NULL,
+                    app_id TEXT UNIQUE NOT NULL,
+                    app_secret TEXT NOT NULL,
+                    version TEXT NOT NULL DEFAULT '1.0',
+                    security_mode TEXT NOT NULL DEFAULT 'compat',
+                    status TEXT NOT NULL DEFAULT 'active',
+                    created_at TEXT NOT NULL
+                )""",
+                """CREATE TABLE IF NOT EXISTS global_vars (
+                    id SERIAL PRIMARY KEY,
+                    app_id TEXT NOT NULL,
+                    var_name TEXT NOT NULL,
+                    var_value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(app_id, var_name)
+                )""",
+                """CREATE TABLE IF NOT EXISTS hosted_files (
+                    id SERIAL PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    filename TEXT NOT NULL,
+                    stored_name TEXT NOT NULL,
+                    size_bytes INTEGER NOT NULL,
+                    file_b64 TEXT DEFAULT '',
+                    created_at TEXT NOT NULL
+                )""",
+                """ALTER TABLE hosted_files ADD COLUMN IF NOT EXISTS file_b64 TEXT DEFAULT ''""",
+                """CREATE TABLE IF NOT EXISTS licenses (
+                    id SERIAL PRIMARY KEY,
+                    app_id TEXT NOT NULL,
+                    license_key TEXT UNIQUE NOT NULL,
+                    note TEXT DEFAULT '',
+                    duration_days INTEGER NOT NULL DEFAULT 30,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    hwid TEXT DEFAULT NULL,
+                    last_ip TEXT DEFAULT NULL,
+                    expires_at TEXT DEFAULT NULL,
+                    created_at TEXT NOT NULL
+                )""",
+                """CREATE TABLE IF NOT EXISTS admin_sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    username TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    ip TEXT NOT NULL,
+                    expires_at TEXT NOT NULL
+                )""",
+                """CREATE TABLE IF NOT EXISTS ip_blacklist (
+                    ip TEXT PRIMARY KEY,
+                    reason TEXT DEFAULT '',
+                    created_at TEXT NOT NULL
+                )""",
+                """CREATE TABLE IF NOT EXISTS security_logs (
+                    id SERIAL PRIMARY KEY,
+                    ip TEXT NOT NULL,
+                    event TEXT NOT NULL,
+                    detail TEXT DEFAULT '',
+                    created_at TEXT NOT NULL
+                )""",
+            ]
+            for st in stmts:
+                conn.execute(st)
+            admin_row = conn.execute("SELECT id FROM admins WHERE username = ?", (DEFAULT_ADMIN_USER,)).fetchone()
+            if not admin_row:
+                conn.execute(
+                    "INSERT INTO admins (username, password_hash, role, created_at) VALUES (?, ?, 'Owner', ?)",
+                    (DEFAULT_ADMIN_USER, hash_password(DEFAULT_ADMIN_PASS), iso_now()),
+                )
+            if conn.execute("SELECT COUNT(*) AS c FROM apps").fetchone()["c"] == 0:
+                default_app_id = secrets.token_hex(12)
+                default_owner_id = secrets.token_hex(12)
+                default_secret = secrets.token_hex(32)
+                conn.execute(
+                    "INSERT INTO apps (name, owner_id, app_id, app_secret, version, security_mode, status, created_at) VALUES (?, ?, ?, ?, '1.0', 'compat', 'active', ?)",
+                    ("2002auth", default_owner_id, default_app_id, default_secret, iso_now()),
+                )
+                conn.execute(
+                    "INSERT INTO global_vars (app_id, var_name, var_value, updated_at) VALUES (?, ?, ?, ?)",
+                    (default_app_id, "STARTAUTH_CONFIG", '{"status":"ready","version":"1.0"}', iso_now()),
+                )
+                sample_hwid = hashlib.sha256(b"SAMPLE-HWID-001").hexdigest()
+                conn.execute(
+                    "INSERT INTO licenses (app_id, license_key, note, duration_days, status, hwid, expires_at, created_at) VALUES (?, ?, ?, 30, 'active', ?, ?, ?)",
+                    (default_app_id, "KEY-DEMO01", "ลูกค้า VIP", sample_hwid, (utc_now() + timedelta(days=30)).isoformat(), iso_now()),
+                )
+                conn.execute(
+                    "INSERT INTO licenses (app_id, license_key, note, duration_days, status, hwid, expires_at, created_at) VALUES (?, ?, ?, 0, 'active', NULL, NULL, ?)",
+                    (default_app_id, "KEY-LIFE99", "ถาวร", iso_now()),
+                )
+            BANNED_IPS_CACHE.clear()
+            for row in conn.execute("SELECT ip FROM ip_blacklist").fetchall():
+                BANNED_IPS_CACHE.add(row["ip"])
+        return
+
     with get_db() as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
@@ -130,6 +290,7 @@ def init_db() -> None:
                 filename TEXT NOT NULL,
                 stored_name TEXT NOT NULL,
                 size_bytes INTEGER NOT NULL,
+                file_b64 TEXT DEFAULT '',
                 created_at TEXT NOT NULL
             );
 
@@ -174,6 +335,9 @@ def init_db() -> None:
         admin_cols = {r["name"] for r in conn.execute("PRAGMA table_info(admins)").fetchall()}
         if "role" not in admin_cols:
             conn.execute("ALTER TABLE admins ADD COLUMN role TEXT NOT NULL DEFAULT 'Owner'")
+        file_cols = {r["name"] for r in conn.execute("PRAGMA table_info(hosted_files)").fetchall()}
+        if "file_b64" not in file_cols:
+            conn.execute("ALTER TABLE hosted_files ADD COLUMN file_b64 TEXT DEFAULT ''")
         app_cols = {r["name"] for r in conn.execute("PRAGMA table_info(apps)").fetchall()}
         if "owner_id" not in app_cols:
             conn.executescript(
@@ -465,6 +629,10 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                 if row:
                     fpath = UPLOADS_DIR / row["stored_name"]
                     ctype = mimetypes.guess_type(row["filename"])[0] or "application/octet-stream"
+                    if not fpath.exists() and row.get("file_b64") if isinstance(row, dict) else (row["file_b64"] if "file_b64" in row.keys() else ""):
+                        b64_data = row["file_b64"]
+                        if b64_data:
+                            fpath.write_bytes(base64.b64decode(b64_data))
                     log_security_event(self._client_ip(), "FILE_DOWNLOAD", f"id={fid} file={row['filename']}")
                     return self._send_file(fpath, ctype, row["filename"])
             return self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "ไม่พบไฟล์"})
@@ -499,7 +667,7 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                 banned = conn.execute("SELECT COUNT(*) AS c FROM licenses WHERE status = 'banned'").fetchone()["c"]
                 apps = [dict(r) for r in conn.execute("SELECT * FROM apps ORDER BY id ASC").fetchall()]
                 variables = [dict(r) for r in conn.execute("SELECT v.*, a.name AS app_name FROM global_vars v LEFT JOIN apps a ON v.app_id = a.app_id ORDER BY v.id DESC").fetchall()]
-                files = [dict(r) for r in conn.execute("SELECT * FROM hosted_files ORDER BY id DESC").fetchall()]
+                files = [dict(r) for r in conn.execute("SELECT id, title, filename, stored_name, size_bytes, created_at FROM hosted_files ORDER BY id DESC").fetchall()]
                 licenses = [dict(r) for r in conn.execute("SELECT l.*, a.name AS app_name FROM licenses l LEFT JOIN apps a ON l.app_id = a.app_id ORDER BY l.id DESC LIMIT 500").fetchall()]
                 logs = [dict(r) for r in conn.execute("SELECT * FROM security_logs ORDER BY id DESC LIMIT 150").fetchall()]
                 bans = [dict(r) for r in conn.execute("SELECT * FROM ip_blacklist ORDER BY created_at DESC").fetchall()]
@@ -588,7 +756,7 @@ class StartAuthHandler(BaseHTTPRequestHandler):
             if not self._require_admin():
                 return
             with get_db() as conn:
-                rows = [dict(r) for r in conn.execute("SELECT * FROM hosted_files ORDER BY id DESC").fetchall()]
+                rows = [dict(r) for r in conn.execute("SELECT id, title, filename, stored_name, size_bytes, created_at FROM hosted_files ORDER BY id DESC").fetchall()]
             return self._send_json(HTTPStatus.OK, {"ok": True, "files": rows})
 
         if path == "/api/admin/licenses":
@@ -636,10 +804,11 @@ class StartAuthHandler(BaseHTTPRequestHandler):
             stored_name = f"{secrets.token_hex(8)}_{safe_name}"
             data = self.rfile.read(length)
             (UPLOADS_DIR / stored_name).write_bytes(data)
+            b64_str = base64.b64encode(data).decode("ascii") if len(data) <= 20 * 1024 * 1024 else ""
             with get_db() as conn:
                 conn.execute(
-                    "INSERT INTO hosted_files (title, filename, stored_name, size_bytes, created_at) VALUES (?, ?, ?, ?, ?)",
-                    (title, safe_name, stored_name, len(data), iso_now()),
+                    "INSERT INTO hosted_files (title, filename, stored_name, size_bytes, file_b64, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (title, safe_name, stored_name, len(data), b64_str, iso_now()),
                 )
             log_security_event(ip, "FILE_UPLOAD", f"file={safe_name} size={len(data)}")
             return self._send_json(HTTPStatus.CREATED, {"ok": True, "message": "อัปโหลดไฟล์สำเร็จ"})

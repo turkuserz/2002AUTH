@@ -2,7 +2,7 @@ services:
   - type: web
     name: 2002auth
     env: python
-    buildCommand: echo "No external pip deps required"
+    buildCommand: pip install -r requirements.txt
     startCommand: python server.py
     envVars:
       - key: PYTHON_VERSION
