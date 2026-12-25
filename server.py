@@ -1,3 +1,4 @@
+import gzip
 import hashlib
 import hmac
 import json
@@ -5,6 +6,7 @@ import mimetypes
 import os
 import secrets
 import sqlite3
+import threading
 from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,19 +31,29 @@ CLIENT_SESSIONS: dict[str, dict] = {}
 LOGIN_ATTEMPTS: dict[str, dict] = {}
 # Global API rate limiter: ip -> {"window_start": datetime, "count": int}
 RATE_LIMITS: dict[str, dict] = {}
+BANNED_IPS_CACHE: set[str] = set()
+STATIC_CACHE: dict[str, tuple[float, bytes, bytes]] = {}
+DB_WRITE_LOCK = threading.RLock()
 
 
 def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def log_security_event(ip: str, event: str, detail: str = "") -> None:
+def log_security_event(ip: str, event: str, detail: str = "", conn: sqlite3.Connection | None = None) -> None:
     try:
-        with get_db() as conn:
+        if conn is not None:
             conn.execute(
                 "INSERT INTO security_logs (ip, event, detail, created_at) VALUES (?, ?, ?, ?)",
                 (ip[:64], event[:64], detail[:300], iso_now()),
             )
+            return
+        with DB_WRITE_LOCK:
+            with get_db() as c:
+                c.execute(
+                    "INSERT INTO security_logs (ip, event, detail, created_at) VALUES (?, ?, ?, ?)",
+                    (ip[:64], event[:64], detail[:300], iso_now()),
+                )
     except Exception:
         pass
 
@@ -71,13 +83,16 @@ def verify_password(password: str, stored: str) -> bool:
 
 
 def get_db() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=15.0)
     conn.row_factory = sqlite3.Row
     return conn
 
 
 def init_db() -> None:
     with get_db() as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA temp_store=MEMORY")
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS admins (
@@ -232,6 +247,43 @@ def init_db() -> None:
                 (default_app_id, "KEY-LIFE99", "ถาวร", iso_now()),
             )
 
+        # Ensure ARSHI & DREW apps exist with their exact OwnerId & Secret so existing EXEs always work
+        preset_apps = [
+            (
+                "ARSHI",
+                "08776bf3cb69fc92a5c76033",
+                "1bae3b953ca89ad5615a595ace5413feb20b603705438409069b3bf21a3b2f00",
+                "ARSHI_CONFIG",
+                '{"app":"ARSHI","exe":"ARSHI_DIRECT.exe","status":"ready","version":"1.0","maintenance":false}',
+            ),
+            (
+                "DREW",
+                "11cd88417bef7c65cbfe8309",
+                "8adec3a1b7fedd170f885dc214607292fdb798ac84ccc589bde89f69dd803d57",
+                "DREW_CONFIG",
+                '{"app":"DREW","exe":"DREW_ULTRA.exe","status":"ready","version":"1.0","maintenance":false}',
+            ),
+        ]
+        for app_name, owner_id, secret, cfg_key, cfg_val in preset_apps:
+            existing = conn.execute("SELECT app_id FROM apps WHERE name = ? AND owner_id = ?", (app_name, owner_id)).fetchone()
+            if not existing:
+                aid = secrets.token_hex(12)
+                conn.execute(
+                    """
+                    INSERT INTO apps (name, owner_id, app_id, app_secret, version, security_mode, status, created_at)
+                    VALUES (?, ?, ?, ?, '1.0', 'compat', 'active', ?)
+                    """,
+                    (app_name, owner_id, aid, secret, iso_now()),
+                )
+                conn.execute(
+                    "INSERT INTO global_vars (app_id, var_name, var_value, updated_at) VALUES (?, ?, ?, ?)",
+                    (aid, cfg_key, cfg_val, iso_now()),
+                )
+
+        BANNED_IPS_CACHE.clear()
+        for row in conn.execute("SELECT ip FROM ip_blacklist").fetchall():
+            BANNED_IPS_CACHE.add(row["ip"])
+
 
 def generate_key(prefix: str = "KEY-") -> str:
     chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -241,6 +293,7 @@ def generate_key(prefix: str = "KEY-") -> str:
 
 class StartAuthHandler(BaseHTTPRequestHandler):
     server_version = "2002auth/1.2"
+    protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args) -> None:
         pass
@@ -269,9 +322,7 @@ class StartAuthHandler(BaseHTTPRequestHandler):
             log_security_event(ip, "BLOCKED_SENSITIVE_PATH", raw_path)
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "message": "Access denied"})
             return False
-        with get_db() as conn:
-            banned = conn.execute("SELECT reason FROM ip_blacklist WHERE ip = ?", (ip,)).fetchone()
-        if banned:
+        if ip in BANNED_IPS_CACHE:
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "message": "IP blocked"})
             return False
         if is_api:
@@ -315,9 +366,14 @@ class StartAuthHandler(BaseHTTPRequestHandler):
 
     def _send_json(self, status: int, payload: dict, signature: str | None = None) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        use_gzip = len(body) > 512 and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+        if use_gzip:
+            body = gzip.compress(body, compresslevel=4)
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Cache-Control", "no-store")
         self._send_security_headers()
         if signature is not None:
@@ -337,10 +393,25 @@ class StartAuthHandler(BaseHTTPRequestHandler):
         if not resolved.exists() or not resolved.is_file():
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "Not found"})
             return
-        data = resolved.read_bytes()
+        key = str(resolved)
+        mtime = resolved.stat().st_mtime
+        if not download_name and resolved.parent == BASE_DIR.resolve():
+            cached = STATIC_CACHE.get(key)
+            if not cached or cached[0] != mtime:
+                raw = resolved.read_bytes()
+                gz = gzip.compress(raw, compresslevel=4) if len(raw) > 512 else raw
+                STATIC_CACHE[key] = (mtime, raw, gz)
+            _, raw, gz = STATIC_CACHE[key]
+            use_gzip = len(raw) > 512 and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+            data = gz if use_gzip else raw
+        else:
+            data = resolved.read_bytes()
+            use_gzip = False
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
         self._send_security_headers(is_html=("text/html" in content_type))
         if download_name:
             safe_dl = download_name.replace('"', "").replace("\r", "").replace("\n", "")
@@ -446,6 +517,54 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                 return
             return self._send_json(HTTPStatus.OK, {"ok": True, "username": sess["username"], "role": sess["role"]})
 
+        if path == "/api/admin/bootstrap":
+            sess = self._require_admin()
+            if not sess:
+                return
+            with get_db() as conn:
+                conn.execute(
+                    "UPDATE licenses SET status = 'expired' WHERE status = 'active' AND expires_at IS NOT NULL AND expires_at < ?",
+                    (iso_now(),),
+                )
+                total = conn.execute("SELECT COUNT(*) AS c FROM licenses").fetchone()["c"]
+                active = conn.execute("SELECT COUNT(*) AS c FROM licenses WHERE status = 'active'").fetchone()["c"]
+                used = conn.execute("SELECT COUNT(*) AS c FROM licenses WHERE hwid IS NOT NULL AND hwid != ''").fetchone()["c"]
+                banned = conn.execute("SELECT COUNT(*) AS c FROM licenses WHERE status = 'banned'").fetchone()["c"]
+                apps = [dict(r) for r in conn.execute("SELECT * FROM apps ORDER BY id ASC").fetchall()]
+                variables = [dict(r) for r in conn.execute("SELECT v.*, a.name AS app_name FROM global_vars v LEFT JOIN apps a ON v.app_id = a.app_id ORDER BY v.id DESC").fetchall()]
+                files = [dict(r) for r in conn.execute("SELECT * FROM hosted_files ORDER BY id DESC").fetchall()]
+                licenses = [dict(r) for r in conn.execute("SELECT l.*, a.name AS app_name FROM licenses l LEFT JOIN apps a ON l.app_id = a.app_id ORDER BY l.id DESC LIMIT 500").fetchall()]
+                logs = [dict(r) for r in conn.execute("SELECT * FROM security_logs ORDER BY id DESC LIMIT 150").fetchall()]
+                bans = [dict(r) for r in conn.execute("SELECT * FROM ip_blacklist ORDER BY created_at DESC").fetchall()]
+            return self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "username": sess["username"],
+                    "role": sess["role"],
+                    "stats": {"total": total, "active": active, "used": used, "banned": banned},
+                    "apps": apps,
+                    "variables": variables,
+                    "files": files,
+                    "licenses": licenses,
+                    "logs": logs,
+                    "bans": bans,
+                },
+            )
+
+        if path == "/api/admin/backup":
+            sess = self._require_admin()
+            if not sess:
+                return
+            with get_db() as conn:
+                out = {
+                    "apps": [dict(r) for r in conn.execute("SELECT * FROM apps ORDER BY id ASC").fetchall()],
+                    "global_vars": [dict(r) for r in conn.execute("SELECT * FROM global_vars ORDER BY id ASC").fetchall()],
+                    "licenses": [dict(r) for r in conn.execute("SELECT * FROM licenses ORDER BY id ASC").fetchall()],
+                    "ip_blacklist": [dict(r) for r in conn.execute("SELECT * FROM ip_blacklist ORDER BY created_at ASC").fetchall()],
+                }
+            return self._send_json(HTTPStatus.OK, out)
+
         if path == "/api/admin/overview":
             sess = self._require_admin()
             if not sess:
@@ -478,6 +597,7 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                 return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "กรุณาระบุ IP"})
             with get_db() as conn:
                 conn.execute("INSERT OR REPLACE INTO ip_blacklist (ip, reason, created_at) VALUES (?, ?, ?)", (target_ip, reason, iso_now()))
+            BANNED_IPS_CACHE.add(target_ip)
             log_security_event(ip, "IP_BAN", f"target={target_ip} reason={reason}")
             return self._send_json(HTTPStatus.OK, {"ok": True})
 
@@ -485,7 +605,52 @@ class StartAuthHandler(BaseHTTPRequestHandler):
             target_ip = str(body.get("ip", "")).strip()
             with get_db() as conn:
                 conn.execute("DELETE FROM ip_blacklist WHERE ip = ?", (target_ip,))
+            BANNED_IPS_CACHE.discard(target_ip)
             log_security_event(ip, "IP_UNBAN", f"target={target_ip}")
+            return self._send_json(HTTPStatus.OK, {"ok": True})
+
+        if path == "/api/admin/restore":
+            with DB_WRITE_LOCK:
+                with get_db() as conn:
+                    if isinstance(body.get("apps"), list):
+                        conn.execute("DELETE FROM apps")
+                        for a in body["apps"]:
+                            if not isinstance(a, dict):
+                                continue
+                            conn.execute(
+                                "INSERT OR REPLACE INTO apps (name, owner_id, app_id, app_secret, version, security_mode, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                                (a.get("name", "App"), a.get("owner_id", ""), a.get("app_id", ""), a.get("app_secret", ""), a.get("version", "1.0"), a.get("security_mode", "compat"), a.get("status", "active"), a.get("created_at") or iso_now()),
+                            )
+                    if isinstance(body.get("global_vars"), list):
+                        conn.execute("DELETE FROM global_vars")
+                        for v in body["global_vars"]:
+                            if not isinstance(v, dict):
+                                continue
+                            conn.execute(
+                                "INSERT OR REPLACE INTO global_vars (app_id, var_name, var_value, updated_at) VALUES (?, ?, ?, ?)",
+                                (v.get("app_id", ""), v.get("var_name", ""), v.get("var_value", ""), v.get("updated_at") or iso_now()),
+                            )
+                    if isinstance(body.get("licenses"), list):
+                        conn.execute("DELETE FROM licenses")
+                        for l in body["licenses"]:
+                            if not isinstance(l, dict):
+                                continue
+                            conn.execute(
+                                "INSERT OR REPLACE INTO licenses (app_id, license_key, note, duration_days, status, hwid, last_ip, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                (l.get("app_id", ""), l.get("license_key", ""), l.get("note", ""), int(l.get("duration_days") or 0), l.get("status", "active"), l.get("hwid"), l.get("last_ip"), l.get("expires_at"), l.get("created_at") or iso_now()),
+                            )
+                    if isinstance(body.get("ip_blacklist"), list):
+                        conn.execute("DELETE FROM ip_blacklist")
+                        BANNED_IPS_CACHE.clear()
+                        for b in body["ip_blacklist"]:
+                            if not isinstance(b, dict) or not b.get("ip"):
+                                continue
+                            conn.execute(
+                                "INSERT OR REPLACE INTO ip_blacklist (ip, reason, created_at) VALUES (?, ?, ?)",
+                                (b["ip"], b.get("reason", ""), b.get("created_at") or iso_now()),
+                            )
+                            BANNED_IPS_CACHE.add(b["ip"])
+                    log_security_event(ip, "BACKUP_RESTORE", f"apps={len(body.get('apps') or [])} keys={len(body.get('licenses') or [])}", conn=conn)
             return self._send_json(HTTPStatus.OK, {"ok": True})
 
         if path == "/api/admin/apps":
@@ -592,9 +757,9 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                     if cur["count"] >= 5:
                         cur["locked_until"] = utc_now() + timedelta(minutes=15)
                         cur["count"] = 0
-                        log_security_event(ip, "BRUTE_FORCE_LOCKOUT", f"user={username}")
+                        log_security_event(ip, "BRUTE_FORCE_LOCKOUT", f"user={username}", conn=conn)
                     LOGIN_ATTEMPTS[ip] = cur
-                    log_security_event(ip, "LOGIN_FAILED", f"user={username}")
+                    log_security_event(ip, "LOGIN_FAILED", f"user={username}", conn=conn)
                     return self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "message": "ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง"})
                 LOGIN_ATTEMPTS.pop(ip, None)
                 token = secrets.token_urlsafe(32)
@@ -605,7 +770,7 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                     "INSERT OR REPLACE INTO admin_sessions (token_hash, username, role, ip, expires_at) VALUES (?, ?, ?, ?, ?)",
                     (_hash_token(token), row["username"], role, ip, exp.isoformat()),
                 )
-                log_security_event(ip, "LOGIN_SUCCESS", f"user={row['username']}")
+                log_security_event(ip, "LOGIN_SUCCESS", f"user={row['username']}", conn=conn)
             return self._send_json(HTTPStatus.OK, {"ok": True, "token": token, "username": row["username"], "role": role})
 
         if path == "/api/auth/logout":
@@ -748,6 +913,7 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                 return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "กรุณาระบุ IP"})
             with get_db() as conn:
                 conn.execute("INSERT OR REPLACE INTO ip_blacklist (ip, reason, created_at) VALUES (?, ?, ?)", (target_ip, reason, iso_now()))
+            BANNED_IPS_CACHE.add(target_ip)
             log_security_event(ip, "IP_BAN", f"target={target_ip} reason={reason}")
             return self._send_json(HTTPStatus.OK, {"ok": True})
 
@@ -755,7 +921,52 @@ class StartAuthHandler(BaseHTTPRequestHandler):
             target_ip = str(body.get("ip", "")).strip()
             with get_db() as conn:
                 conn.execute("DELETE FROM ip_blacklist WHERE ip = ?", (target_ip,))
+            BANNED_IPS_CACHE.discard(target_ip)
             log_security_event(ip, "IP_UNBAN", f"target={target_ip}")
+            return self._send_json(HTTPStatus.OK, {"ok": True})
+
+        if path == "/api/admin/restore":
+            with DB_WRITE_LOCK:
+                with get_db() as conn:
+                    if isinstance(body.get("apps"), list):
+                        conn.execute("DELETE FROM apps")
+                        for a in body["apps"]:
+                            if not isinstance(a, dict):
+                                continue
+                            conn.execute(
+                                "INSERT OR REPLACE INTO apps (name, owner_id, app_id, app_secret, version, security_mode, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                                (a.get("name", "App"), a.get("owner_id", ""), a.get("app_id", ""), a.get("app_secret", ""), a.get("version", "1.0"), a.get("security_mode", "compat"), a.get("status", "active"), a.get("created_at") or iso_now()),
+                            )
+                    if isinstance(body.get("global_vars"), list):
+                        conn.execute("DELETE FROM global_vars")
+                        for v in body["global_vars"]:
+                            if not isinstance(v, dict):
+                                continue
+                            conn.execute(
+                                "INSERT OR REPLACE INTO global_vars (app_id, var_name, var_value, updated_at) VALUES (?, ?, ?, ?)",
+                                (v.get("app_id", ""), v.get("var_name", ""), v.get("var_value", ""), v.get("updated_at") or iso_now()),
+                            )
+                    if isinstance(body.get("licenses"), list):
+                        conn.execute("DELETE FROM licenses")
+                        for l in body["licenses"]:
+                            if not isinstance(l, dict):
+                                continue
+                            conn.execute(
+                                "INSERT OR REPLACE INTO licenses (app_id, license_key, note, duration_days, status, hwid, last_ip, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                (l.get("app_id", ""), l.get("license_key", ""), l.get("note", ""), int(l.get("duration_days") or 0), l.get("status", "active"), l.get("hwid"), l.get("last_ip"), l.get("expires_at"), l.get("created_at") or iso_now()),
+                            )
+                    if isinstance(body.get("ip_blacklist"), list):
+                        conn.execute("DELETE FROM ip_blacklist")
+                        BANNED_IPS_CACHE.clear()
+                        for b in body["ip_blacklist"]:
+                            if not isinstance(b, dict) or not b.get("ip"):
+                                continue
+                            conn.execute(
+                                "INSERT OR REPLACE INTO ip_blacklist (ip, reason, created_at) VALUES (?, ?, ?)",
+                                (b["ip"], b.get("reason", ""), b.get("created_at") or iso_now()),
+                            )
+                            BANNED_IPS_CACHE.add(b["ip"])
+                    log_security_event(ip, "BACKUP_RESTORE", f"apps={len(body.get('apps') or [])} keys={len(body.get('licenses') or [])}", conn=conn)
             return self._send_json(HTTPStatus.OK, {"ok": True})
 
         if path == "/api/admin/apps":

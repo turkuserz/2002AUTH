@@ -26,6 +26,8 @@
     bans: [],
     selectedAppId: '',
     searchQuery: '',
+    licAppFilter: '',
+    licStatusFilter: '',
     logFilter: '',
     revealedSecrets: {},
   };
@@ -107,22 +109,16 @@
   }
 
   async function loadAllData() {
-    const [ov, vars, files, lics, logsData] = await Promise.all([
-      apiFetch('/api/admin/overview'),
-      apiFetch('/api/admin/variables'),
-      apiFetch('/api/admin/files'),
-      apiFetch('/api/admin/licenses'),
-      apiFetch('/api/admin/logs'),
-    ]);
-    state.username = ov.username;
-    state.role = ov.role || 'Owner';
-    state.stats = ov.stats;
-    state.apps = ov.apps || [];
-    state.variables = vars.variables || [];
-    state.files = files.files || [];
-    state.licenses = lics.licenses || [];
-    state.logs = logsData.logs || [];
-    state.bans = logsData.bans || [];
+    const d = await apiFetch('/api/admin/bootstrap');
+    state.username = d.username;
+    state.role = d.role || 'Owner';
+    state.stats = d.stats;
+    state.apps = d.apps || [];
+    state.variables = d.variables || [];
+    state.files = d.files || [];
+    state.licenses = d.licenses || [];
+    state.logs = d.logs || [];
+    state.bans = d.bans || [];
     if (!state.selectedAppId && state.apps.length) state.selectedAppId = state.apps[0].app_id;
   }
 
@@ -193,27 +189,34 @@
   }
 
   function renderOverviewTab(apiBase) {
+    const dashLine = `<svg class="arshi-dash-line" viewBox="0 0 245 14" preserveAspectRatio="none"><line x1="0" y1="2" x2="245" y2="2" stroke="#303030" stroke-width="1" stroke-dasharray="2 4"/><line x1="0" y1="12" x2="245" y2="12" stroke="#303030" stroke-width="1" stroke-dasharray="2 4"/></svg>`;
     return `
       <div class="page-header">
         <div>
-          <h1 class="page-title">ภาพรวมระบบ 2002auth</h1>
+          <h1 class="page-title">2002AUTH PERFORMANCE VAULT</h1>
           <p class="page-sub">ตรวจสอบคีย์ไลเซนส์, ฝากโปรแกรม, Global Variables และบันทึกความปลอดภัย</p>
         </div>
-        <button class="btn btn-primary" id="btn-refresh">รีเฟรชข้อมูล</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn" id="btn-export-backup">↓ สำรองข้อมูล (Backup)</button>
+          <label class="btn" style="cursor:pointer">↑ กู้คืนข้อมูล (Restore)<input type="file" id="inp-restore-backup" accept=".json" style="display:none"></label>
+          <button class="btn btn-primary" id="btn-refresh">รีเฟรชข้อมูล</button>
+        </div>
       </div>
-      <div class="stats-grid">
-        <div class="stat-card"><div class="stat-label">คีย์ทั้งหมด</div><div class="stat-val">${state.stats.total}</div></div>
-        <div class="stat-card"><div class="stat-label">คีย์ใช้งานได้</div><div class="stat-val" style="color:#34d399">${state.stats.active}</div></div>
-        <div class="stat-card"><div class="stat-label">ผูก HWID แล้ว</div><div class="stat-val">${state.stats.used}</div></div>
-        <div class="stat-card"><div class="stat-label">คีย์ถูกแบน</div><div class="stat-val" style="color:#fb7185">${state.stats.banned}</div></div>
-      </div>
-      <div class="panel-card">
-        <h3>การเชื่อมต่อ Client API (/api/1.2)</h3>
-        <div class="form-grid">
-          <div class="field"><label>API Endpoint</label><input readonly class="mono" value="${escapeHtml(apiBase)}"></div>
-          <div class="field"><label>จำนวนแอปพลิเคชัน</label><input readonly value="${state.apps.length} Apps"></div>
-          <div class="field"><label>ไฟล์โปรแกรมที่ฝากไว้</label><input readonly value="${state.files.length} Files"></div>
-          <div class="field"><label>IP ที่ถูกแบน</label><input readonly value="${state.bans.length} IPs"></div>
+      <div class="arshi-outer-frame">
+        <div class="stats-grid">
+          <div class="stat-card"><div class="stat-label">คีย์ทั้งหมด</div><div class="stat-val">${state.stats.total}</div>${dashLine}</div>
+          <div class="stat-card"><div class="stat-label">คีย์ใช้งานได้</div><div class="stat-val" style="color:#4ade80">${state.stats.active}</div>${dashLine}</div>
+          <div class="stat-card"><div class="stat-label">ผูก HWID แล้ว</div><div class="stat-val">${state.stats.used}</div>${dashLine}</div>
+          <div class="stat-card"><div class="stat-label">คีย์ถูกแบน</div><div class="stat-val" style="color:#f87171">${state.stats.banned}</div>${dashLine}</div>
+        </div>
+        <div class="panel-card" style="margin-bottom:0">
+          <h3>การเชื่อมต่อ Client API (/api/1.2)</h3>
+          <div class="form-grid">
+            <div class="field"><label>API Endpoint</label><input readonly class="mono" value="${escapeHtml(apiBase)}"></div>
+            <div class="field"><label>จำนวนแอปพลิเคชัน</label><input readonly value="${state.apps.length} Apps"></div>
+            <div class="field"><label>ไฟล์โปรแกรมที่ฝากไว้</label><input readonly value="${state.files.length} Files"></div>
+            <div class="field"><label>IP ที่ถูกแบน</label><input readonly value="${state.bans.length} IPs"></div>
+          </div>
         </div>
       </div>
     `;
@@ -390,33 +393,57 @@
     `;
   }
 
+  function getFilteredLicenses() {
+    const q = state.searchQuery.trim().toLowerCase();
+    return state.licenses.filter(l => {
+      if (state.licAppFilter && l.app_id !== state.licAppFilter) return false;
+      if (state.licStatusFilter && l.status !== state.licStatusFilter) return false;
+      if (!q) return true;
+      return (
+        (l.license_key || '').toLowerCase().includes(q) ||
+        (l.note || '').toLowerCase().includes(q) ||
+        (l.hwid || '').toLowerCase().includes(q) ||
+        (l.last_ip || '').toLowerCase().includes(q) ||
+        (l.app_name || '').toLowerCase().includes(q) ||
+        (l.status || '').toLowerCase().includes(q)
+      );
+    });
+  }
+
+  function renderLicensesRowsHtml() {
+    const filtered = getFilteredLicenses();
+    return filtered.map(l => `
+      <tr>
+        <td class="mono"><strong>${escapeHtml(l.license_key)}</strong> <button class="btn btn-sm" onclick="window.__copy('${escapeHtml(l.license_key)}')">คัดลอก</button></td>
+        <td><span class="pill-tag">${escapeHtml(l.app_name || '—')}</span></td>
+        <td>${escapeHtml(l.note || '—')}</td>
+        <td><span class="badge ${l.status === 'active' ? 'badge-ok' : (l.status === 'banned' ? 'badge-err' : 'badge-warn')}">${escapeHtml(l.status)}</span></td>
+        <td class="mono">${l.hwid ? escapeHtml(l.hwid.slice(0, 12)) + '...' : 'ยังไม่ผูก'}</td>
+        <td>${l.expires_at ? formatThaiDate(l.expires_at) : 'ถาวร'}</td>
+        <td style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn btn-sm" data-lic-act="reset_hwid" data-id="${l.id}">รีเซ็ต HWID</button>
+          <button class="btn btn-sm" data-lic-act="ban" data-id="${l.id}">${l.status === 'banned' ? 'ปลดแบน' : 'แบน'}</button>
+          <button class="btn btn-danger btn-sm" data-lic-act="delete" data-id="${l.id}">ลบ</button>
+        </td>
+      </tr>
+    `).join('') || '<tr><td colspan="7">ไม่พบคีย์ไลเซนส์ที่ค้นหา</td></tr>';
+  }
+
   function renderLicensesTab() {
-    const q = state.searchQuery.toLowerCase();
-    const filtered = state.licenses.filter(l => !q || l.license_key.toLowerCase().includes(q) || (l.note || '').toLowerCase().includes(q));
+    const filtered = getFilteredLicenses();
     return `
       <div class="page-header">
-        <div><h1 class="page-title">จัดการคีย์ไลเซนส์</h1><p class="page-sub">ตรวจสอบ HWID, รีเซ็ตเครื่อง, แบน หรือลบคีย์</p></div>
-        <div class="field" style="width:260px"><input id="lic-search" value="${escapeHtml(state.searchQuery)}" placeholder="ค้นหาคีย์ หรือ หมายเหตุ..."></div>
+        <div><h1 class="page-title">จัดการคีย์ไลเซนส์ (<span id="lic-count">${filtered.length}</span>)</h1><p class="page-sub">ค้นหาได้ทันทีจาก คีย์ / หมายเหตุ / HWID / IP / แอป</p></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <div class="field" style="width:140px"><select id="lic-app-filter"><option value="">ทุกแอป</option>${state.apps.map(a => `<option value="${escapeHtml(a.app_id)}" ${state.licAppFilter === a.app_id ? 'selected' : ''}>${escapeHtml(a.name)}</option>`).join('')}</select></div>
+          <div class="field" style="width:120px"><select id="lic-status-filter"><option value="">ทุกสถานะ</option><option value="active" ${state.licStatusFilter === 'active' ? 'selected' : ''}>active</option><option value="banned" ${state.licStatusFilter === 'banned' ? 'selected' : ''}>banned</option><option value="expired" ${state.licStatusFilter === 'expired' ? 'selected' : ''}>expired</option></select></div>
+          <div class="field" style="width:260px"><input id="lic-search" value="${escapeHtml(state.searchQuery)}" placeholder="ค้นหาคีย์, หมายเหตุ, HWID, IP..."></div>
+        </div>
       </div>
       <div class="panel-card table-wrap">
         <table>
-          <thead><tr><th>License Key</th><th>หมายเหตุ</th><th>สถานะ</th><th>HWID</th><th>วันหมดอายุ</th><th>จัดการ</th></tr></thead>
-          <tbody>
-            ${filtered.map(l => `
-              <tr>
-                <td class="mono"><strong>${escapeHtml(l.license_key)}</strong> <button class="btn btn-sm" onclick="window.__copy('${escapeHtml(l.license_key)}')">คัดลอก</button></td>
-                <td>${escapeHtml(l.note || '—')}</td>
-                <td><span class="badge ${l.status === 'active' ? 'badge-ok' : (l.status === 'banned' ? 'badge-err' : 'badge-warn')}">${escapeHtml(l.status)}</span></td>
-                <td class="mono">${l.hwid ? escapeHtml(l.hwid.slice(0, 12)) + '...' : 'ยังไม่ผูก'}</td>
-                <td>${l.expires_at ? formatThaiDate(l.expires_at) : 'ถาวร'}</td>
-                <td style="display:flex;gap:6px;flex-wrap:wrap">
-                  <button class="btn btn-sm" data-lic-act="reset_hwid" data-id="${l.id}">รีเซ็ต HWID</button>
-                  <button class="btn btn-sm" data-lic-act="ban" data-id="${l.id}">${l.status === 'banned' ? 'ปลดแบน' : 'แบน'}</button>
-                  <button class="btn btn-danger btn-sm" data-lic-act="delete" data-id="${l.id}">ลบ</button>
-                </td>
-              </tr>
-            `).join('') || '<tr><td colspan="6">ไม่พบคีย์ไลเซนส์</td></tr>'}
-          </tbody>
+          <thead><tr><th>License Key</th><th>แอป</th><th>หมายเหตุ</th><th>สถานะ</th><th>HWID</th><th>วันหมดอายุ</th><th>จัดการ</th></tr></thead>
+          <tbody id="lic-tbody">${renderLicensesRowsHtml()}</tbody>
         </table>
       </div>
     `;
@@ -461,7 +488,7 @@
       <div class="panel-card table-wrap">
         <table>
           <thead><tr><th>เวลา</th><th>เหตุการณ์ (Event)</th><th>IP Address</th><th>รายละเอียด</th><th>จัดการ</th></tr></thead>
-          <tbody>
+          <tbody id="log-tbody">
             ${filtered.map(l => `
               <tr>
                 <td>${formatThaiDate(l.created_at)}</td>
@@ -484,6 +511,30 @@
     });
     document.getElementById('btn-logout')?.addEventListener('click', () => logout(true));
     document.getElementById('btn-refresh')?.addEventListener('click', async () => { await loadAllData(); renderVault(); showToast('อัปเดตข้อมูลล่าสุดแล้ว', 'success'); });
+    document.getElementById('btn-export-backup')?.addEventListener('click', async () => {
+      const data = await apiFetch('/api/admin/backup');
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = '2002auth-backup.json';
+      a.click();
+      showToast('ดาวน์โหลดไฟล์สำรองข้อมูลแล้ว', 'success');
+    });
+    document.getElementById('inp-restore-backup')?.addEventListener('change', async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      try {
+        const text = await f.text();
+        await apiFetch('/api/admin/restore', { method: 'POST', body: text });
+        await loadAllData();
+        renderVault();
+        showToast('กู้คืนข้อมูลทั้งหมดเรียบร้อยแล้ว!', 'success');
+      } catch (err) {
+        showToast(err.message || 'ไฟล์สำรองไม่ถูกต้อง', 'error');
+      } finally {
+        e.target.value = '';
+      }
+    });
 
     document.getElementById('btn-refresh-apps')?.addEventListener('click', async () => { await loadAllData(); renderVault(); showToast('รีเฟรชรายการแอปแล้ว', 'success'); });
     document.getElementById('btn-create-app')?.addEventListener('click', async () => {
@@ -541,11 +592,21 @@
       await loadAllData(); renderVault();
     }));
 
-    document.getElementById('lic-search')?.addEventListener('input', (e) => { state.searchQuery = e.target.value; renderVault(); document.getElementById('lic-search').focus(); });
-    vaultMount.querySelectorAll('[data-lic-act]').forEach(b => b.addEventListener('click', async () => {
+    const refreshLicTable = () => {
+      const tbody = document.getElementById('lic-tbody');
+      const cnt = document.getElementById('lic-count');
+      if (tbody) tbody.innerHTML = renderLicensesRowsHtml();
+      if (cnt) cnt.textContent = String(getFilteredLicenses().length);
+    };
+    document.getElementById('lic-search')?.addEventListener('input', (e) => { state.searchQuery = e.target.value; refreshLicTable(); });
+    document.getElementById('lic-app-filter')?.addEventListener('change', (e) => { state.licAppFilter = e.target.value; refreshLicTable(); });
+    document.getElementById('lic-status-filter')?.addEventListener('change', (e) => { state.licStatusFilter = e.target.value; refreshLicTable(); });
+    document.getElementById('lic-tbody')?.addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-lic-act]');
+      if (!b) return;
       await apiFetch('/api/admin/licenses/action', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, action: b.dataset.licAct }) });
       await loadAllData(); renderVault();
-    }));
+    });
 
     document.getElementById('btn-gen-keys')?.addEventListener('click', async () => {
       try {
@@ -566,7 +627,23 @@
       }
     });
 
-    document.getElementById('log-filter')?.addEventListener('input', (e) => { state.logFilter = e.target.value; renderVault(); document.getElementById('log-filter').focus(); });
+    document.getElementById('log-filter')?.addEventListener('input', (e) => {
+      state.logFilter = e.target.value;
+      const lq = state.logFilter.toLowerCase();
+      const filtered = state.logs.filter(l => !lq || l.ip.toLowerCase().includes(lq) || l.event.toLowerCase().includes(lq) || (l.detail || '').toLowerCase().includes(lq));
+      const tbody = document.getElementById('log-tbody');
+      if (tbody) {
+        tbody.innerHTML = filtered.map(l => `
+          <tr>
+            <td>${formatThaiDate(l.created_at)}</td>
+            <td><span class="badge ${l.event.includes('FAIL') || l.event.includes('BLOCK') || l.event.includes('MISMATCH') || l.event.includes('LOCKOUT') ? 'badge-err' : 'badge-ok'}">${escapeHtml(l.event)}</span></td>
+            <td class="mono">${escapeHtml(l.ip)}</td>
+            <td class="mono">${escapeHtml(l.detail || '—')}</td>
+            <td><button class="btn btn-danger btn-sm" data-quick-ban="${escapeHtml(l.ip)}">แบน IP</button></td>
+          </tr>
+        `).join('') || '<tr><td colspan="5">ยังไม่มีบันทึก</td></tr>';
+      }
+    });
     document.getElementById('btn-ban-ip')?.addEventListener('click', async () => {
       await apiFetch('/api/admin/ip-ban', { method: 'POST', body: JSON.stringify({ ip: document.getElementById('ban-ip-input').value, reason: document.getElementById('ban-ip-reason').value }) });
       await loadAllData(); renderVault(); showToast('แบน IP เรียบร้อย', 'success');

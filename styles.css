@@ -1,10 +1,10 @@
 :root {
   --bg: #090909;
-  --card: rgba(16, 16, 18, 0.90);
-  --edge: #26262a;
-  --edge-hover: #42424a;
+  --card: rgba(16, 16, 16, 0.72);
+  --edge: #252525;
+  --edge-hover: #383838;
   --text: #eeeeee;
-  --muted: #a1a1aa;
+  --muted: #bcbcbc;
   --accent: #e5e5e5;
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -76,11 +76,10 @@ html, body {
   grid-template-columns: 1.15fr 1fr;
   border-radius: 14px;
   border: 1.5px solid #2a2a2e;
-  background: rgba(12, 12, 14, 0.72);
-  backdrop-filter: blur(18px);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 30px 70px rgba(0, 0, 0, 0.85);
+  background: rgba(12, 12, 14, 0.88);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 24px 60px rgba(0, 0, 0, 0.85);
   overflow: hidden;
-  animation: fadeUp 0.5s var(--ease) both;
+  animation: fadeUp 0.2s var(--ease) both;
 }
 @media (max-width: 760px) {
   .arshi-login-shell { grid-template-columns: 1fr; }
@@ -271,7 +270,9 @@ html, body {
 .user-chip-name { font-size: 12px; font-weight: 700; color: #fff; }
 .user-chip-role { font-size: 10px; color: #34d399; }
 
-.main-content { padding: 28px 32px; max-width: 1280px; width: 100%; animation: fadeUp 0.35s var(--ease) both; }
+.main-content { padding: 26px 32px; max-width: 1280px; width: 100%; animation: fadeUp 0.14s var(--ease) both; }
+.arshi-outer-frame { border: 1.5px solid var(--edge); border-radius: 7px; padding: 14px; background: rgba(16, 16, 16, 0.35); }
+.arshi-dash-line { width: 100%; height: 14px; margin-top: 12px; display: block; }
 .page-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; flex-wrap: wrap; }
 .page-title { font-size: 22px; font-weight: 900; color: #fff; letter-spacing: 0.01em; }
 .page-sub { font-size: 12px; color: var(--muted); margin-top: 3px; }
@@ -280,12 +281,11 @@ html, body {
 .stat-card, .panel-card {
   background: var(--card);
   border: 1.5px solid var(--edge);
-  border-radius: 11px;
+  border-radius: 7px;
   padding: 18px 20px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  transition: border-color 0.22s ease, transform 0.22s var(--ease);
+  transition: border-color 0.12s ease;
 }
-.stat-card:hover { border-color: var(--edge-hover); transform: translateY(-2px); }
+.stat-card:hover { border-color: var(--edge-hover); }
 .stat-label { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
 .stat-val { font-size: 28px; font-weight: 800; color: #fff; margin-top: 6px; font-variant-numeric: tabular-nums; }
 
