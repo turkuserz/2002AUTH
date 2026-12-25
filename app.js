@@ -14,6 +14,7 @@
 
   const state = {
     token: localStorage.getItem(TOKEN_KEY) || '',
+    dbMode: 'sqlite',
     username: '',
     role: 'Owner',
     activeTab: 'overview',
@@ -110,6 +111,7 @@
 
   async function loadAllData() {
     const d = await apiFetch('/api/admin/bootstrap');
+    state.dbMode = d.db_mode || 'sqlite';
     state.username = d.username;
     state.role = d.role || 'Owner';
     state.stats = d.stats;
@@ -133,6 +135,31 @@
     }
   }
 
+  function getTabHtml(apiBase) {
+    if (state.activeTab === 'overview') return renderOverviewTab(apiBase);
+    if (state.activeTab === 'apps') return renderAppsTab(apiBase);
+    if (state.activeTab === 'variables') return renderVariablesTab();
+    if (state.activeTab === 'downloads') return renderDownloadsTab();
+    if (state.activeTab === 'licenses') return renderLicensesTab();
+    if (state.activeTab === 'generator') return renderGeneratorTab();
+    if (state.activeTab === 'logs') return renderLogsTab();
+    return '';
+  }
+
+  function switchVaultTab(tabId) {
+    state.activeTab = tabId;
+    vaultMount.querySelectorAll('[data-tab]').forEach(b => {
+      b.classList.toggle('active', b.getAttribute('data-tab') === tabId);
+    });
+    const mc = document.getElementById('main-content');
+    if (mc) {
+      mc.innerHTML = getTabHtml(`${window.location.origin}/api/1.2`);
+      bindMainEvents();
+    } else {
+      renderVault();
+    }
+  }
+
   function renderVault() {
     const tabs = [
       { id: 'overview', label: 'ภาพรวมระบบ', icon: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>' },
@@ -145,14 +172,7 @@
     ];
 
     const apiBase = `${window.location.origin}/api/1.2`;
-    let bodyHtml = '';
-    if (state.activeTab === 'overview') bodyHtml = renderOverviewTab(apiBase);
-    else if (state.activeTab === 'apps') bodyHtml = renderAppsTab(apiBase);
-    else if (state.activeTab === 'variables') bodyHtml = renderVariablesTab();
-    else if (state.activeTab === 'downloads') bodyHtml = renderDownloadsTab();
-    else if (state.activeTab === 'licenses') bodyHtml = renderLicensesTab();
-    else if (state.activeTab === 'generator') bodyHtml = renderGeneratorTab();
-    else if (state.activeTab === 'logs') bodyHtml = renderLogsTab();
+    const bodyHtml = getTabHtml(apiBase);
 
     vaultMount.innerHTML = `
       <div class="app-layout">
@@ -161,7 +181,7 @@
             <img src="./logo.svg" alt="2002auth">
             <div>
               <div class="sidebar-brand-title">2002auth</div>
-              <div class="sidebar-brand-sub">ARSHI SECURITY VAULT</div>
+              <div class="sidebar-brand-sub">LICENSE & SECURITY VAULT</div>
             </div>
           </div>
           <div class="menu-section-label">เมนูหลัก</div>
@@ -182,27 +202,36 @@
             <button class="btn btn-danger" id="btn-logout">ออกจากระบบ</button>
           </div>
         </aside>
-        <main class="main-content">${bodyHtml}</main>
+        <main class="main-content" id="main-content">${bodyHtml}</main>
       </div>
     `;
-    bindEvents();
+    bindSidebarEvents();
+    bindMainEvents();
   }
 
   function renderOverviewTab(apiBase) {
-    const dashLine = `<svg class="arshi-dash-line" viewBox="0 0 245 14" preserveAspectRatio="none"><line x1="0" y1="2" x2="245" y2="2" stroke="#303030" stroke-width="1" stroke-dasharray="2 4"/><line x1="0" y1="12" x2="245" y2="12" stroke="#303030" stroke-width="1" stroke-dasharray="2 4"/></svg>`;
+    const dashLine = `<svg class="vault-dash-line" viewBox="0 0 245 14" preserveAspectRatio="none"><line x1="0" y1="2" x2="245" y2="2" stroke="#303030" stroke-width="1" stroke-dasharray="2 4"/><line x1="0" y1="12" x2="245" y2="12" stroke="#303030" stroke-width="1" stroke-dasharray="2 4"/></svg>`;
+    const dbBadge = state.dbMode === 'postgres'
+      ? '<span class="badge badge-ok">● ฐานข้อมูลถาวร (Neon PostgreSQL) · ไม่หาย 100%</span>'
+      : '<span class="badge badge-warn">● ฐานข้อมูลชั่วคราว (SQLite) · แนะนำ Backup ไว้</span>';
     return `
       <div class="page-header">
         <div>
           <h1 class="page-title">2002AUTH PERFORMANCE VAULT</h1>
-          <p class="page-sub">ตรวจสอบคีย์ไลเซนส์, ฝากโปรแกรม, Global Variables และบันทึกความปลอดภัย</p>
+          <p class="page-sub">จัดการคีย์ไลเซนส์ ฝากโปรแกรม และ Global Variables ง่ายๆ ใน 3 ขั้นตอน &nbsp;${dbBadge}</p>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn" id="btn-export-backup">↓ สำรองข้อมูล (Backup)</button>
-          <label class="btn" style="cursor:pointer">↑ กู้คืนข้อมูล (Restore)<input type="file" id="inp-restore-backup" accept=".json" style="display:none"></label>
+          <button class="btn" id="btn-export-backup">↓ สำรองข้อมูล</button>
+          <label class="btn" style="cursor:pointer">↑ กู้คืนข้อมูล<input type="file" id="inp-restore-backup" accept=".json" style="display:none"></label>
           <button class="btn btn-primary" id="btn-refresh">รีเฟรชข้อมูล</button>
         </div>
       </div>
-      <div class="arshi-outer-frame">
+      <div class="quick-steps-grid">
+        <button class="quick-step-card" data-jump="apps"><span class="step-num">1</span><div><strong>สร้างแอปพลิเคชัน</strong><small>ตั้งชื่อแอปเพื่อรับ Owner ID &amp; Secret</small></div></button>
+        <button class="quick-step-card" data-jump="generator"><span class="step-num">2</span><div><strong>สร้างคีย์ให้ลูกค้า</strong><small>เลือกวันใช้งานหรือกำหนดชื่อคีย์เอง</small></div></button>
+        <button class="quick-step-card" data-jump="licenses"><span class="step-num">3</span><div><strong>ค้นหา &amp; จัดการคีย์</strong><small>รีเซ็ตเครื่อง (HWID) หรือแบนคีย์ทันที</small></div></button>
+      </div>
+      <div class="vault-outer-frame">
         <div class="stats-grid">
           <div class="stat-card"><div class="stat-label">คีย์ทั้งหมด</div><div class="stat-val">${state.stats.total}</div>${dashLine}</div>
           <div class="stat-card"><div class="stat-label">คีย์ใช้งานได้</div><div class="stat-val" style="color:#4ade80">${state.stats.active}</div>${dashLine}</div>
@@ -210,12 +239,12 @@
           <div class="stat-card"><div class="stat-label">คีย์ถูกแบน</div><div class="stat-val" style="color:#f87171">${state.stats.banned}</div>${dashLine}</div>
         </div>
         <div class="panel-card" style="margin-bottom:0">
-          <h3>การเชื่อมต่อ Client API (/api/1.2)</h3>
+          <h3>ลิงก์เชื่อมต่อโปรแกรม (Client API /api/1.2)</h3>
           <div class="form-grid">
-            <div class="field"><label>API Endpoint</label><input readonly class="mono" value="${escapeHtml(apiBase)}"></div>
-            <div class="field"><label>จำนวนแอปพลิเคชัน</label><input readonly value="${state.apps.length} Apps"></div>
-            <div class="field"><label>ไฟล์โปรแกรมที่ฝากไว้</label><input readonly value="${state.files.length} Files"></div>
-            <div class="field"><label>IP ที่ถูกแบน</label><input readonly value="${state.bans.length} IPs"></div>
+            <div class="field"><label>API Endpoint (กดเพื่อคัดลอก)</label><input readonly class="mono" style="cursor:pointer" onclick="window.__copy('${escapeHtml(apiBase)}', 'คัดลอก API Endpoint แล้ว')" value="${escapeHtml(apiBase)}"></div>
+            <div class="field"><label>จำนวนแอปพลิเคชัน</label><input readonly value="${state.apps.length} แอป"></div>
+            <div class="field"><label>ไฟล์โปรแกรมที่ฝากไว้</label><input readonly value="${state.files.length} ไฟล์"></div>
+            <div class="field"><label>IP ที่ถูกแบน</label><input readonly value="${state.bans.length} IP"></div>
           </div>
         </div>
       </div>
@@ -457,7 +486,10 @@
           <div class="field"><label>แอปพลิเคชัน</label><select id="gen-app">${state.apps.map(a => `<option value="${escapeHtml(a.app_id)}">${escapeHtml(a.name)}</option>`).join('')}</select></div>
           <div class="field"><label>ใส่คีย์เอง (Custom Key - ไม่ใส่ = สุ่ม)</label><input id="gen-custom" placeholder="เช่น BASTIEN-VIP-999"></div>
           <div class="field"><label>คำนำหน้าคีย์ (กรณีสุ่ม)</label><input id="gen-prefix" value="2002-"></div>
-          <div class="field"><label>จำนวนวัน (0 = ถาวร)</label><input id="gen-days" type="number" min="0" value="30"></div>
+          <div class="field">
+            <label>จำนวนวัน (0 = ถาวร) <span style="color:#888">· กดเลือกด่วน:</span> <a href="#" class="day-preset" data-days="1">1วัน</a> · <a href="#" class="day-preset" data-days="7">7วัน</a> · <a href="#" class="day-preset" data-days="30">30วัน</a> · <a href="#" class="day-preset" data-days="0">ถาวร</a></label>
+            <input id="gen-days" type="number" min="0" value="30">
+          </div>
           <div class="field"><label>จำนวนคีย์ (กรณีสุ่ม)</label><input id="gen-count" type="number" min="1" max="100" value="1"></div>
           <div class="field"><label>หมายเหตุ (ชื่อลูกค้า)</label><input id="gen-note" placeholder="เช่น ลูกค้า VIP"></div>
         </div>
@@ -504,13 +536,18 @@
     `;
   }
 
-  function bindEvents() {
+  function bindSidebarEvents() {
     window.__copy = copyText;
     vaultMount.querySelectorAll('[data-tab]').forEach(btn => {
-      btn.addEventListener('click', () => { state.activeTab = btn.getAttribute('data-tab'); renderVault(); });
+      btn.addEventListener('click', () => switchVaultTab(btn.getAttribute('data-tab')));
     });
     document.getElementById('btn-logout')?.addEventListener('click', () => logout(true));
-    document.getElementById('btn-refresh')?.addEventListener('click', async () => { await loadAllData(); renderVault(); showToast('อัปเดตข้อมูลล่าสุดแล้ว', 'success'); });
+  }
+
+  function bindMainEvents() {
+    const mc = document.getElementById('main-content') || vaultMount;
+    mc.querySelectorAll('[data-jump]').forEach(b => b.addEventListener('click', () => switchVaultTab(b.dataset.jump)));
+    document.getElementById('btn-refresh')?.addEventListener('click', async () => { await loadAllData(); switchVaultTab(state.activeTab); showToast('อัปเดตข้อมูลล่าสุดแล้ว', 'success'); });
     document.getElementById('btn-export-backup')?.addEventListener('click', async () => {
       const data = await apiFetch('/api/admin/backup');
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -621,11 +658,16 @@
             note: document.getElementById('gen-note').value,
           }),
         });
-        await loadAllData(); state.activeTab = 'licenses'; renderVault(); showToast(`สร้าง ${res.keys.length} คีย์สำเร็จ!`, 'success');
+        await loadAllData(); switchVaultTab('licenses'); showToast(`สร้าง ${res.keys.length} คีย์สำเร็จ!`, 'success');
       } catch (err) {
         showToast(err.message, 'error');
       }
     });
+    mc.querySelectorAll('.day-preset').forEach(a => a.addEventListener('click', (e) => {
+      e.preventDefault();
+      const inp = document.getElementById('gen-days');
+      if (inp) inp.value = a.dataset.days;
+    }));
 
     document.getElementById('log-filter')?.addEventListener('input', (e) => {
       state.logFilter = e.target.value;

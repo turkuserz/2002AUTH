@@ -675,6 +675,7 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                 HTTPStatus.OK,
                 {
                     "ok": True,
+                    "db_mode": "postgres" if DATABASE_URL else "sqlite",
                     "username": sess["username"],
                     "role": sess["role"],
                     "stats": {"total": total, "active": active, "used": used, "banned": banned},
@@ -718,6 +719,7 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                 HTTPStatus.OK,
                 {
                     "ok": True,
+                    "db_mode": "postgres" if DATABASE_URL else "sqlite",
                     "username": sess["username"],
                     "role": sess["role"],
                     "stats": {"total": total, "active": active, "used": used, "banned": banned},
