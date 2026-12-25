@@ -247,39 +247,6 @@ def init_db() -> None:
                 (default_app_id, "KEY-LIFE99", "ถาวร", iso_now()),
             )
 
-        # Ensure ARSHI & DREW apps exist with their exact OwnerId & Secret so existing EXEs always work
-        preset_apps = [
-            (
-                "ARSHI",
-                "08776bf3cb69fc92a5c76033",
-                "1bae3b953ca89ad5615a595ace5413feb20b603705438409069b3bf21a3b2f00",
-                "ARSHI_CONFIG",
-                '{"app":"ARSHI","exe":"ARSHI_DIRECT.exe","status":"ready","version":"1.0","maintenance":false}',
-            ),
-            (
-                "DREW",
-                "11cd88417bef7c65cbfe8309",
-                "8adec3a1b7fedd170f885dc214607292fdb798ac84ccc589bde89f69dd803d57",
-                "DREW_CONFIG",
-                '{"app":"DREW","exe":"DREW_ULTRA.exe","status":"ready","version":"1.0","maintenance":false}',
-            ),
-        ]
-        for app_name, owner_id, secret, cfg_key, cfg_val in preset_apps:
-            existing = conn.execute("SELECT app_id FROM apps WHERE name = ? AND owner_id = ?", (app_name, owner_id)).fetchone()
-            if not existing:
-                aid = secrets.token_hex(12)
-                conn.execute(
-                    """
-                    INSERT INTO apps (name, owner_id, app_id, app_secret, version, security_mode, status, created_at)
-                    VALUES (?, ?, ?, ?, '1.0', 'compat', 'active', ?)
-                    """,
-                    (app_name, owner_id, aid, secret, iso_now()),
-                )
-                conn.execute(
-                    "INSERT INTO global_vars (app_id, var_name, var_value, updated_at) VALUES (?, ?, ?, ?)",
-                    (aid, cfg_key, cfg_val, iso_now()),
-                )
-
         BANNED_IPS_CACHE.clear()
         for row in conn.execute("SELECT ip FROM ip_blacklist").fetchall():
             BANNED_IPS_CACHE.add(row["ip"])
@@ -589,69 +556,6 @@ class StartAuthHandler(BaseHTTPRequestHandler):
                     "apps": apps,
                 },
             )
-
-        if path == "/api/admin/ip-ban":
-            target_ip = str(body.get("ip", "")).strip()
-            reason = str(body.get("reason", "Manual ban")).strip()
-            if not target_ip:
-                return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "กรุณาระบุ IP"})
-            with get_db() as conn:
-                conn.execute("INSERT OR REPLACE INTO ip_blacklist (ip, reason, created_at) VALUES (?, ?, ?)", (target_ip, reason, iso_now()))
-            BANNED_IPS_CACHE.add(target_ip)
-            log_security_event(ip, "IP_BAN", f"target={target_ip} reason={reason}")
-            return self._send_json(HTTPStatus.OK, {"ok": True})
-
-        if path == "/api/admin/ip-unban":
-            target_ip = str(body.get("ip", "")).strip()
-            with get_db() as conn:
-                conn.execute("DELETE FROM ip_blacklist WHERE ip = ?", (target_ip,))
-            BANNED_IPS_CACHE.discard(target_ip)
-            log_security_event(ip, "IP_UNBAN", f"target={target_ip}")
-            return self._send_json(HTTPStatus.OK, {"ok": True})
-
-        if path == "/api/admin/restore":
-            with DB_WRITE_LOCK:
-                with get_db() as conn:
-                    if isinstance(body.get("apps"), list):
-                        conn.execute("DELETE FROM apps")
-                        for a in body["apps"]:
-                            if not isinstance(a, dict):
-                                continue
-                            conn.execute(
-                                "INSERT OR REPLACE INTO apps (name, owner_id, app_id, app_secret, version, security_mode, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                                (a.get("name", "App"), a.get("owner_id", ""), a.get("app_id", ""), a.get("app_secret", ""), a.get("version", "1.0"), a.get("security_mode", "compat"), a.get("status", "active"), a.get("created_at") or iso_now()),
-                            )
-                    if isinstance(body.get("global_vars"), list):
-                        conn.execute("DELETE FROM global_vars")
-                        for v in body["global_vars"]:
-                            if not isinstance(v, dict):
-                                continue
-                            conn.execute(
-                                "INSERT OR REPLACE INTO global_vars (app_id, var_name, var_value, updated_at) VALUES (?, ?, ?, ?)",
-                                (v.get("app_id", ""), v.get("var_name", ""), v.get("var_value", ""), v.get("updated_at") or iso_now()),
-                            )
-                    if isinstance(body.get("licenses"), list):
-                        conn.execute("DELETE FROM licenses")
-                        for l in body["licenses"]:
-                            if not isinstance(l, dict):
-                                continue
-                            conn.execute(
-                                "INSERT OR REPLACE INTO licenses (app_id, license_key, note, duration_days, status, hwid, last_ip, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                (l.get("app_id", ""), l.get("license_key", ""), l.get("note", ""), int(l.get("duration_days") or 0), l.get("status", "active"), l.get("hwid"), l.get("last_ip"), l.get("expires_at"), l.get("created_at") or iso_now()),
-                            )
-                    if isinstance(body.get("ip_blacklist"), list):
-                        conn.execute("DELETE FROM ip_blacklist")
-                        BANNED_IPS_CACHE.clear()
-                        for b in body["ip_blacklist"]:
-                            if not isinstance(b, dict) or not b.get("ip"):
-                                continue
-                            conn.execute(
-                                "INSERT OR REPLACE INTO ip_blacklist (ip, reason, created_at) VALUES (?, ?, ?)",
-                                (b["ip"], b.get("reason", ""), b.get("created_at") or iso_now()),
-                            )
-                            BANNED_IPS_CACHE.add(b["ip"])
-                    log_security_event(ip, "BACKUP_RESTORE", f"apps={len(body.get('apps') or [])} keys={len(body.get('licenses') or [])}", conn=conn)
-            return self._send_json(HTTPStatus.OK, {"ok": True})
 
         if path == "/api/admin/apps":
             if not self._require_admin():
